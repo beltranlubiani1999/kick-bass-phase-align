@@ -1,0 +1,54 @@
+name: Build VST3 plugin
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: macos-14
+            name: macos
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (Windows)
+        if: matrix.name == 'windows'
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Configure (macOS)
+        if: matrix.name == 'macos'
+        run: cmake -B build -G Xcode
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 2
+
+      - name: Locate VST3 (Windows)
+        if: matrix.name == 'windows'
+        shell: bash
+        run: |
+          find build -iname "*.vst3" -maxdepth 6
+
+      - name: Locate VST3 (macOS)
+        if: matrix.name == 'macos'
+        run: |
+          find build -iname "*.vst3" -maxdepth 6
+
+      - name: Upload VST3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KickBassPhaseAlign-VST3-${{ matrix.name }}
+          path: |
+            build/**/*.vst3
+            build/**/*.vst3/**
+          if-no-files-found: error
