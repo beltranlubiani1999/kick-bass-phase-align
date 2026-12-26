@@ -71,12 +71,14 @@ class SpectrumView : public juce::Component
 {
 public:
     explicit SpectrumView (SpectrumData& d) : data (d) {}
+    void setCurve (const PhaseCurve& c) { curve = c; }
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent& e) override { mouse = e.getPosition(); repaint(); }
     void mouseExit (const juce::MouseEvent&) override   { mouse = { -1, -1 }; repaint(); }
 
 private:
     SpectrumData& data;
+    PhaseCurve curve;
     juce::Point<int> mouse { -1, -1 };
     float topDb = 0.0f;
 };

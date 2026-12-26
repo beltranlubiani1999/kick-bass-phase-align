@@ -20,7 +20,7 @@ KickBassPhaseAlignAudioProcessorEditor::KickBassPhaseAlignAudioProcessorEditor (
 
     for (auto* c : std::initializer_list<juce::Component*> { &trackList, &scopeView, &spectrumView, &windowBox, &freezeButton,
              &autoButton, &alignButton, &statusLabel, &delayLabel, &delaySlider,
-             &allpassFreqSlider, &polarityButton, &allpassButton, &bypassButton })
+             &allpassFreqSlider, &polarityButton, &allpassButton, &spectralButton, &bypassButton })
         addAndMakeVisible (c);
 
     int id = 1;
@@ -51,7 +51,7 @@ KickBassPhaseAlignAudioProcessorEditor::KickBassPhaseAlignAudioProcessorEditor (
         }
         else
         {
-            Correction c = shownCorrection;
+            const Correction c = shownCorrection;
             processor.setManualCorrection (c);
         }
         buttonMessage.clear();
@@ -84,11 +84,14 @@ KickBassPhaseAlignAudioProcessorEditor::KickBassPhaseAlignAudioProcessorEditor (
     allpassFreqSlider.setTextValueSuffix (" Hz");
     polarityAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "polarityInvert", polarityButton);
     allpassAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "allpassEnabled", allpassButton);
+    spectralAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "spectral", spectralButton);
     bypassAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "bypass", bypassButton);
 
     // Butta via il segnale accumulato a finestra chiusa.
     processor.readVisualFrames (frames);
     shownCorrection = processor.getActiveCorrection();
+    shownCurve = processor.getPhaseCurve();
+    spectrumView.setCurve (shownCurve);
 
     setResizable (true, true);
     setResizeLimits (820, 560, 1800, 1300);
@@ -137,7 +140,9 @@ void KickBassPhaseAlignAudioProcessorEditor::resized()
     polarityButton.setBounds (left.removeFromBottom (26));
     delaySlider.setBounds (left.removeFromBottom (28));
     delayLabel.setBounds (left.removeFromBottom (22));
-    left.removeFromTop (6);
+    left.removeFromTop (4);
+    spectralButton.setBounds (left.removeFromTop (26));
+    left.removeFromTop (4);
     statusLabel.setBounds (left);
 
     // A destra: forme d'onda e frequenze.
@@ -172,7 +177,7 @@ void KickBassPhaseAlignAudioProcessorEditor::updateTrackList()
     trackList.setRow (sumTrack, { "Kick + basso insieme", level (scope.sum) });
 }
 
-juce::String KickBassPhaseAlignAudioProcessorEditor::describe (const Correction& c)
+juce::String KickBassPhaseAlignAudioProcessorEditor::describe (const Correction& c, const PhaseCurve& curve)
 {
     juce::String s = std::abs (c.delayMs) < 0.05f ? juce::String ("basso non spostato")
                    : "basso " + juce::String (std::abs (c.delayMs), 2) + (c.delayMs > 0.0f ? " ms dopo" : " ms prima");
@@ -180,6 +185,8 @@ juce::String KickBassPhaseAlignAudioProcessorEditor::describe (const Correction&
         s << utf8 (", polarità invertita");
     if (c.allpass)
         s << ", fase ruotata a " << juce::roundToInt (c.allpassFreq) << " Hz";
+    if (! curve.isFlat())
+        s << ", fase corretta frequenza per frequenza";
     return s;
 }
 
@@ -201,7 +208,8 @@ void KickBassPhaseAlignAudioProcessorEditor::updateStatus()
         if (result.status == Status::ok)
         {
             processor.setManualCorrection (result.correction);
-            buttonMessage = "Fatto: " + describe (result.correction) + " (+" + juce::String (result.gainDb, 1) + " dB sui bassi)";
+            processor.setPhaseCurve (result.curve);
+            buttonMessage = "Fatto: " + describe (result.correction, result.curve) + " (+" + juce::String (result.gainDb, 1) + " dB sui bassi)";
         }
         else if (result.status == Status::alreadyAligned)
         {
@@ -214,7 +222,7 @@ void KickBassPhaseAlignAudioProcessorEditor::updateStatus()
     if (automatic)
     {
         const auto last = processor.getLastAutoResult();
-        message = "In ascolto: " + describe (processor.getActiveCorrection());
+        message = "In ascolto: " + describe (processor.getActiveCorrection(), processor.getPhaseCurve());
         if (spectrum.hasData() && problem (last.status).isNotEmpty())
             message = problem (last.status);
     }
@@ -240,9 +248,12 @@ void KickBassPhaseAlignAudioProcessorEditor::refresh()
 
     // Dopo una correzione la media delle frequenze riparte: si vede subito l'effetto.
     const auto correction = processor.getActiveCorrection();
-    if (correction != shownCorrection)
+    const auto curve = processor.getPhaseCurve();
+    if (correction != shownCorrection || curve.radians != shownCurve.radians)
     {
         shownCorrection = correction;
+        shownCurve = curve;
+        spectrumView.setCurve (curve);
         if (! freezeButton.getToggleState())
             spectrum.clear();
     }

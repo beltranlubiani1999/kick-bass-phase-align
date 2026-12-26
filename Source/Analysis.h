@@ -61,5 +61,12 @@ private:
 // Cerca la correzione del basso (spostamento, polarita' e, se serve, rotazione di
 // fase a una certa frequenza) che da' piu' energia alla somma kick + basso fra 30 e
 // 180 Hz, contando solo i momenti in cui suona il kick. Il basso e' quello originale.
+// Con spectral, dopo lo spostamento calcola anche quanto ruotare ogni frequenza
+// perche' l'onda del basso segua quella del kick.
 AlignResult findBestAlignment (std::vector<float> kick, std::vector<float> bass,
-                               double sampleRate, const Correction& current);
+                               double sampleRate, const Correction& current,
+                               const PhaseCurve& currentCurve, bool spectral);
+
+// Filtro che ruota la fase secondo la curva senza cambiare i volumi: dura
+// 2 * half + 1 campioni e ritarda di half campioni.
+std::vector<float> makePhaseFilter (const PhaseCurve&, double sampleRate, int half);

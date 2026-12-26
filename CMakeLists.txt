@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.22)
 
 project(KickBassPhaseAlign VERSION 1.1.0)
 
+# Runtime incluso nel plugin: su Windows non serve installare altro.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

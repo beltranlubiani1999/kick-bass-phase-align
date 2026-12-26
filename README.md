@@ -10,12 +10,16 @@ Plugin VST3 per mettere in fase il **basso** rispetto al **kick**.
 - **Frequenze**: spettro di kick, basso e somma. In rosso, con Hz e dB persi, i
   punti in cui si cancellano.
 - **AUTOMATICO**: il plugin ascolta di continuo le due tracce e corregge da solo
-  spostamento, polarita' e rotazione di fase. Funziona anche a finestra chiusa.
+  spostamento, polarita' e fase. Funziona anche a finestra chiusa.
   Durante l'export tiene ferma l'ultima correzione trovata.
+- **Correggi fase per frequenza** (acceso di base): oltre a spostare il basso, ne
+  ruota la fase in modo diverso a ogni frequenza fra 25 e 260 Hz, perche' l'onda
+  segua quella del kick. I volumi e gli acuti non cambiano.
 - **Allinea una volta**: fa la stessa analisi una volta e scrive il risultato nei
   comandi manuali.
 
-La latenza dichiarata e' di circa 25 ms: serve a poter anticipare il basso.
+La latenza dichiarata e' di circa 75 ms: serve a poter anticipare il
+basso e a correggere la fase delle note gravi.
 Ableton la compensa da solo sulle altre tracce.
 
 ---

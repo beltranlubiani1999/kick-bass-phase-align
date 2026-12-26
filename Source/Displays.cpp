@@ -1,5 +1,7 @@
 #include "Displays.h"
 
+static juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
+
 static juce::Font uiFont (float size, bool bold = false)
 {
     return juce::Font (size, bold ? juce::Font::bold : juce::Font::plain);
@@ -269,8 +271,11 @@ void SpectrumView::paint (juce::Graphics& g)
 
     auto area = getLocalBounds();
     auto axis = area.removeFromBottom (18);
+    const auto phaseStrip = area.removeFromBottom (12);
+    area.removeFromBottom (3);
     g.setColour (Theme::panel);
     g.fillRect (area);
+    g.fillRect (phaseStrip);
 
     const int w = area.getWidth();
     const auto freqAt = [&] (double x) { return lowHz * std::pow (highHz / lowHz, x / w); };
@@ -287,6 +292,19 @@ void SpectrumView::paint (juce::Graphics& g)
         g.drawText (label, juce::Rectangle<int> (x - 25, axis.getY(), 50, axis.getHeight())
                                .constrainedWithin (axis), juce::Justification::centred);
     }
+
+    // Quanto viene ruotata ogni frequenza del basso: arancio = avanti, azzurro = indietro.
+    const auto degreesAt = [&] (double f) { return juce::radiansToDegrees (curve.at (f)); };
+    for (int x = 0; x < w; ++x)
+    {
+        const auto d = (float) degreesAt (freqAt (x));
+        g.setColour ((d > 0.0f ? Theme::kick : Theme::bass).withAlpha (juce::jmin (1.0f, std::abs (d) / 120.0f)));
+        g.drawVerticalLine (x, (float) phaseStrip.getY(), (float) phaseStrip.getBottom());
+    }
+    g.setColour (Theme::dimText);
+    g.setFont (uiFont (11.0f));
+    g.drawText (curve.isFlat() ? "nessuna correzione per frequenza" : "correzione della fase", phaseStrip.reduced (6, 0), juce::Justification::centredRight);
+    g.setFont (uiFont (12.0f));
 
     std::vector<SpectrumData::Point> points ((size_t) w);
     float loudest = -120.0f;
@@ -349,7 +367,7 @@ void SpectrumView::paint (juce::Graphics& g)
         }
     }
 
-    const auto curve = [&] (auto member, juce::Colour c, float thickness)
+    const auto drawCurve = [&] (auto member, juce::Colour c, float thickness)
     {
         juce::Path path;
         for (int x = 0; x < w; ++x)
@@ -360,9 +378,9 @@ void SpectrumView::paint (juce::Graphics& g)
         g.setColour (c);
         g.strokePath (path, juce::PathStrokeType (thickness, juce::PathStrokeType::curved));
     };
-    curve (&SpectrumData::Point::kickDb, Theme::kick, 2.0f);
-    curve (&SpectrumData::Point::bassDb, Theme::bass, 2.0f);
-    curve (&SpectrumData::Point::sumDb, Theme::sum, 2.0f);
+    drawCurve (&SpectrumData::Point::kickDb, Theme::kick, 2.0f);
+    drawCurve (&SpectrumData::Point::bassDb, Theme::bass, 2.0f);
+    drawCurve (&SpectrumData::Point::sumDb, Theme::sum, 2.0f);
 
     // Le tre cancellazioni peggiori, con frequenza e dB persi.
     std::sort (dips.begin(), dips.end(), [] (auto& a, auto& b) { return a.db < b.db; });
@@ -412,6 +430,7 @@ void SpectrumView::paint (juce::Graphics& g)
                                 + juce::String (p.changeDb, 1) + " dB";
         drawTooltip (g, area, mouse, { juce::String (freqAt (mouse.x), 1) + " Hz",
                                        "Kick " + juce::String (p.kickDb, 1) + " dB",
-                                       "Basso " + juce::String (p.bassDb, 1) + " dB", change });
+                                       "Basso " + juce::String (p.bassDb, 1) + " dB", change,
+                                       "Fase del basso ruotata di " + juce::String (juce::roundToInt (degreesAt (freqAt (mouse.x)))) + utf8 ("°") });
     }
 }

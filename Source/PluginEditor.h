@@ -22,7 +22,7 @@ private:
     void timerCallback() override { refresh(); }
     void updateStatus();
     void updateTrackList();
-    static juce::String describe (const Correction&);
+    static juce::String describe (const Correction&, const PhaseCurve&);
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -35,18 +35,19 @@ private:
     SpectrumView spectrumView { spectrum };
     std::vector<VisualFrame> frames;
     Correction shownCorrection;
+    PhaseCurve shownCurve;
 
     juce::ComboBox windowBox;
     juce::TextButton freezeButton { "Ferma immagine" };
     juce::TextButton autoButton, alignButton { "Allinea una volta" };
     juce::Label statusLabel, delayLabel;
     juce::Slider delaySlider, allpassFreqSlider;
-    juce::ToggleButton polarityButton, allpassButton, bypassButton { "Bypass" };
+    juce::ToggleButton polarityButton, allpassButton, spectralButton { "Correggi fase per frequenza" }, bypassButton { "Bypass" };
 
     juce::String buttonMessage;
 
     std::unique_ptr<SliderAttachment> delayAttachment, allpassFreqAttachment;
-    std::unique_ptr<ButtonAttachment> polarityAttachment, allpassAttachment, bypassAttachment, autoAttachment;
+    std::unique_ptr<ButtonAttachment> polarityAttachment, allpassAttachment, bypassAttachment, autoAttachment, spectralAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickBassPhaseAlignAudioProcessorEditor)
 };

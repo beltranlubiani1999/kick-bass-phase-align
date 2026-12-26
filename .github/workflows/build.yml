@@ -34,6 +34,15 @@ jobs:
         run: |
           find build -iname "*.vst3" -maxdepth 6
 
+      - name: Validate VST3 with pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval
+          $vst = Get-ChildItem build -Recurse -Directory -Filter "*.vst3" | Select-Object -First 1
+          $p = Start-Process -FilePath (Get-ChildItem pluginval -Recurse -Filter "pluginval.exe" | Select-Object -First 1).FullName -ArgumentList "--strictness-level","7","--validate-in-process","--validate","`"$($vst.FullName)`"" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit 1 }
+
       - name: Upload VST3 artifact
         uses: actions/upload-artifact@v4
         with:

@@ -182,8 +182,145 @@ SpectrumData::Point SpectrumData::at (double frequency) const
 }
 
 //==============================================================================
+float PhaseCurve::at (double f) const
+{
+    const double pos = std::log (juce::jmax (1.0, f) / lowHz) / std::log (highHz / lowHz) * (size - 1.0);
+    if (pos <= 0.0 || pos >= size - 1.0)
+        return 0.0f;
+    const auto i = (size_t) pos;
+    return radians[i] + (float) (pos - (double) i) * (radians[i + 1] - radians[i]);
+}
+
+std::vector<float> makePhaseFilter (const PhaseCurve& curve, double sampleRate, int half)
+{
+    std::vector<float> ir ((size_t) (2 * half + 1), 0.0f);
+    ir[(size_t) half] = 1.0f;
+    if (curve.isFlat())
+        return ir;
+
+    using Complex = juce::dsp::Complex<float>;
+    const int n = juce::nextPowerOfTwo (8 * half);
+    juce::dsp::FFT fft (juce::roundToInt (std::log2 (n)));
+    std::vector<Complex> spectrum ((size_t) n), time ((size_t) n);
+    for (int k = 0; k <= n / 2; ++k)
+    {
+        spectrum[(size_t) k] = std::polar (1.0f, curve.at (k * sampleRate / n));
+        if (k > 0 && k < n / 2)
+            spectrum[(size_t) (n - k)] = std::conj (spectrum[(size_t) k]);
+    }
+    fft.perform (spectrum.data(), time.data(), true);
+
+    for (int i = -half; i <= half; ++i)
+    {
+        const float edge = (float) std::abs (i) / (float) half; // bordi sfumati nella meta' esterna
+        const float w = edge < 0.5f ? 1.0f : 0.5f + 0.5f * std::cos (juce::MathConstants<float>::twoPi * (edge - 0.5f));
+        ir[(size_t) (i + half)] = time[(size_t) ((i + n) % n)].real() * w;
+    }
+    return ir;
+}
+
+// Quanto ruotare ogni frequenza del basso (gia' spostato di lag campioni) perche' segua il kick.
+static PhaseCurve findPhaseCurve (const std::vector<float>& kick, const std::vector<float>& bass, double rate,
+                                  double lag, bool invert, float kickMax)
+{
+    using Complex = juce::dsp::Complex<float>;
+    constexpr int order = 9, length = 1 << order; // circa 170 ms
+    juce::dsp::FFT fft (order);
+    std::vector<Complex> in ((size_t) length), k ((size_t) length), b ((size_t) length);
+    std::vector<std::complex<double>> cross ((size_t) length / 2);
+    std::vector<double> powK ((size_t) length / 2), powB ((size_t) length / 2);
+
+    const int whole = juce::roundToInt (lag);
+    const int n = (int) kick.size();
+    for (int start = 0; start + length <= n; start += length / 8)
+    {
+        float peak = 0.0f;
+        for (int i = length / 4; i < length * 3 / 4; ++i)
+            peak = juce::jmax (peak, std::abs (kick[(size_t) (start + i)]));
+        if (peak < kickMax * 0.1f)
+            continue;
+
+        const auto transform = [&] (const std::vector<float>& v, int offset, std::vector<Complex>& out)
+        {
+            for (int i = 0; i < length; ++i)
+            {
+                const int j = start + i - offset;
+                const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / length);
+                in[(size_t) i] = j >= 0 && j < n ? v[(size_t) j] * w : 0.0f;
+            }
+            fft.perform (in.data(), out.data(), false);
+        };
+        transform (kick, 0, k);
+        transform (bass, whole, b);
+
+        for (size_t i = 0; i < cross.size(); ++i)
+        {
+            cross[i] += std::complex<double> (k[i] * std::conj (b[i]));
+            powK[i] += std::norm (k[i]);
+            powB[i] += std::norm (b[i]);
+        }
+    }
+
+    // Resto frazionario dello spostamento e polarita'.
+    for (size_t i = 0; i < cross.size(); ++i)
+        cross[i] *= std::polar (invert ? -1.0 : 1.0, juce::MathConstants<double>::twoPi * (double) i / length * (lag - whole));
+
+    constexpr int size = PhaseCurve::size;
+    std::array<std::complex<double>, size> c;
+    std::array<double, size> weight {};
+    double loudest = 0.0;
+    int anchor = 0;
+    for (int i = 0; i < size; ++i)
+    {
+        const double pos = PhaseCurve::frequency (i) * length / rate;
+        const auto j = (size_t) pos;
+        const double t = pos - (double) j;
+        const auto lerp = [&] (const auto& v) { return v[j] * (1.0 - t) + v[j + 1] * t; };
+        c[(size_t) i] = lerp (cross);
+        const double mag = std::abs (c[(size_t) i]);
+        const double coherence = mag / std::sqrt (lerp (powK) * lerp (powB) + 1.0e-20);
+        weight[(size_t) i] = juce::jlimit (0.0, 1.0, (coherence - 0.25) / 0.3);
+        if (mag > loudest)
+        {
+            loudest = mag;
+            anchor = i;
+        }
+    }
+
+    PhaseCurve curve;
+    if (loudest <= 0.0)
+        return curve;
+
+    // Fase continua, partendo dalla frequenza dove kick e basso si sovrappongono di piu'.
+    std::array<double, size> phase {};
+    phase[(size_t) anchor] = std::arg (c[(size_t) anchor]);
+    for (int i = anchor + 1; i < size; ++i)
+        phase[(size_t) i] = phase[(size_t) i - 1] + std::arg (c[(size_t) i] * std::conj (c[(size_t) i - 1]));
+    for (int i = anchor - 1; i >= 0; --i)
+        phase[(size_t) i] = phase[(size_t) i + 1] + std::arg (c[(size_t) i] * std::conj (c[(size_t) i + 1]));
+
+    for (int i = 0; i < size; ++i)
+    {
+        // Dove uno dei due suoni e' troppo debole non c'e' niente da correggere.
+        const double db = 20.0 * std::log10 (std::abs (c[(size_t) i]) / loudest + 1.0e-12);
+        const double level = juce::jlimit (0.0, 1.0, (db + 50.0) / 16.0);
+        const double edge = juce::jlimit (0.0, 1.0, juce::jmin (i, size - 1 - i) / 5.0);
+        curve.radians[(size_t) i] = (float) (juce::jlimit (-3.1, 3.1, phase[(size_t) i]) * weight[(size_t) i] * level * edge);
+    }
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const auto r = curve.radians;
+        for (size_t i = 1; i + 1 < (size_t) size; ++i)
+            curve.radians[i] = 0.25f * r[i - 1] + 0.5f * r[i] + 0.25f * r[i + 1];
+    }
+    return curve;
+}
+
+//==============================================================================
 AlignResult findBestAlignment (std::vector<float> kick, std::vector<float> bass,
-                               double sampleRate, const Correction& current)
+                               double sampleRate, const Correction& current,
+                               const PhaseCurve& currentCurve, bool spectral)
 {
     using Status = AlignResult::Status;
     AlignResult result;
@@ -249,9 +386,21 @@ AlignResult findBestAlignment (std::vector<float> kick, std::vector<float> bass,
     }
 
     // Correlazione per ogni spostamento (positivo = basso ritardato). freq 0 = senza all-pass.
-    const auto correlate = [&] (float freq)
+    const auto correlate = [&] (float freq, const PhaseCurve& curve)
     {
         auto b = bass;
+        if (! curve.isFlat())
+        {
+            const int half = (int) (KickBassPhaseAlignAudioProcessor::curveHalfMs * 0.001 * rate);
+            const auto ir = makePhaseFilter (curve, rate, half);
+            for (int i = 0; i < n; ++i)
+            {
+                float y = 0.0f;
+                for (int j = juce::jmax (0, i + half - n + 1); j <= juce::jmin (2 * half, i + half); ++j)
+                    y += ir[(size_t) j] * bass[(size_t) (i + half - j)];
+                b[(size_t) i] = y;
+            }
+        }
         if (freq > 0.0f)
             filter (b, Coeffs::makeAllPass (rate, freq));
 
@@ -271,7 +420,9 @@ AlignResult findBestAlignment (std::vector<float> kick, std::vector<float> bass,
     double best = 0.0, bestCorr = 0.0, bestLag = 0.0;
     for (const float freq : { 0.0f, 35.0f, 42.0f, 50.0f, 60.0f, 72.0f, 86.0f, 104.0f, 125.0f, 150.0f, 180.0f })
     {
-        const auto corr = correlate (freq);
+        if (spectral && freq > 0.0f) // ci pensa la correzione per frequenza
+            break;
+        const auto corr = correlate (freq, {});
         for (int lag = -maxLag; lag <= maxLag; ++lag)
             for (const bool invert : { false, true })
             {
@@ -295,9 +446,10 @@ AlignResult findBestAlignment (std::vector<float> kick, std::vector<float> bass,
             }
     }
 
-    if (bestCorr < 0.1 * norm)
+    if (bestCorr < 0.05 * norm)
     {
         result.correction = current;
+        result.curve = currentCurve;
         result.status = Status::noOverlap;
         return result;
     }
@@ -305,11 +457,39 @@ AlignResult findBestAlignment (std::vector<float> kick, std::vector<float> bass,
     const double limit = KickBassPhaseAlignAudioProcessor::maxShiftMs;
     result.correction.delayMs = (float) juce::jlimit (-limit, limit, bestLag * 1000.0 / rate);
 
+    const auto corrAt = [&] (const std::vector<double>& corr, const Correction& c)
+    {
+        const double p = juce::jlimit (0.0, 2.0 * margin - 1.0e-6, c.delayMs * 0.001 * rate + margin);
+        const auto i = (size_t) p;
+        return (corr[i] + (p - (double) i) * (corr[i + 1] - corr[i])) * (c.invert ? -1.0 : 1.0);
+    };
+
+    if (spectral)
+    {
+        // Lo spostamento migliore da solo non e' per forza il migliore insieme alla
+        // rotazione: si provano anche quelli vicini.
+        const auto shifted = result.correction;
+        for (const float extra : { 0.0f, -8.0f, -4.0f, 4.0f, 8.0f })
+        {
+            auto candidate = shifted;
+            candidate.delayMs += extra;
+            if (std::abs (candidate.delayMs) > (float) limit)
+                continue;
+
+            const auto curve = findPhaseCurve (kick, bass, rate, candidate.delayMs * 0.001 * rate, candidate.invert, kickMax);
+            const double withCurve = corrAt (correlate (0.0f, curve), candidate);
+            if (withCurve > bestCorr + 0.02 * norm)
+            {
+                bestCorr = withCurve;
+                result.correction = candidate;
+                result.curve = curve;
+            }
+        }
+    }
+
     // Quanto si guadagna rispetto alla correzione in uso adesso.
-    const auto corrNow = correlate (current.allpass ? juce::jmin (current.allpassFreq, (float) rate * 0.45f) : 0.0f);
-    const double p = juce::jlimit (0.0, 2.0 * margin - 1.0e-6, current.delayMs * 0.001 * rate + margin);
-    const auto i = (size_t) p;
-    const double before = (corrNow[i] + (p - (double) i) * (corrNow[i + 1] - corrNow[i])) * (current.invert ? -1.0 : 1.0);
+    const double before = corrAt (correlate (current.allpass ? juce::jmin (current.allpassFreq, (float) rate * 0.45f) : 0.0f,
+                                             currentCurve), current);
 
     const double base = kickEnergy + bassEnergy, floorE = base * 1.0e-3;
     result.gainDb = (float) (10.0 * std::log10 (juce::jmax (floorE, base + 2.0 * bestCorr)

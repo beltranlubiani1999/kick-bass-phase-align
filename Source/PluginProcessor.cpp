@@ -56,6 +56,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout
         false));
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "spectral", 1 },
+        "Frequency Phase Correction",
+        true));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "autoMode", 1 },
         "Auto Mode",
         false));
@@ -64,21 +69,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout
 }
 
 //==============================================================================
-void KickBassPhaseAlignAudioProcessor::prepareToPlay (double sampleRate, int)
+void KickBassPhaseAlignAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     stopThread (4000);
 
     currentSampleRate = sampleRate;
     visualSampleRate = sampleRate;
-    latencySamples = juce::roundToInt (sampleRate * maxShiftMs / 1000.0) + 2; // + 2: margine per l'interpolazione
-    setLatencySamples (latencySamples);
+    shiftLatency = juce::roundToInt (sampleRate * maxShiftMs / 1000.0) + 2; // + 2: margine per l'interpolazione
+    curveHalf = juce::roundToInt (sampleRate * curveHalfMs / 1000.0);
+    setLatencySamples (shiftLatency + curveHalf);
+    maxBlock = juce::jmax (1, samplesPerBlock);
 
-    const auto ringSize = (size_t) juce::nextPowerOfTwo (2 * latencySamples + 8);
+    const auto ringSize = (size_t) juce::nextPowerOfTwo (2 * shiftLatency + 8);
     for (auto& r : inputRing)
         r.assign (ringSize, 0.0f);
     ringPos = 0;
 
-    kickDelay.assign ((size_t) juce::jmax (1, latencySamples), 0.0f);
+    kickDelay.assign ((size_t) (shiftLatency + curveHalf), 0.0f);
     kickDelayPos = 0;
 
     fadeLength = juce::jmax (1, juce::roundToInt (sampleRate * 0.04));
@@ -86,7 +93,15 @@ void KickBassPhaseAlignAudioProcessor::prepareToPlay (double sampleRate, int)
     loadAutoCorrection (lastAutoCorrection);
     const bool bypassed = apvts.getRawParameterValue ("bypass")->load() > 0.5f;
     paths[activePath].set (bypassed ? Correction() : isAutoMode() ? lastAutoCorrection : getManualCorrection(),
-                           sampleRate, latencySamples);
+                           sampleRate, shiftLatency);
+
+    // Caricato prima di prepare(): il filtro e' pronto dal primo campione.
+    filterPending = false;
+    loadCurve (wantedCurve(), activeFilter);
+    const auto channels = juce::jmax (1, getMainBusNumOutputChannels());
+    for (auto& f : phaseFilters)
+        f.prepare ({ sampleRate, (juce::uint32) maxBlock, (juce::uint32) channels });
+    filterScratch.setSize (channels, maxBlock);
 
     analysisFifo.reset();
     startThread (juce::Thread::Priority::low);
@@ -199,6 +214,43 @@ Correction KickBassPhaseAlignAudioProcessor::getActiveCorrection() const
 }
 
 //==============================================================================
+PhaseCurve KickBassPhaseAlignAudioProcessor::getPhaseCurve() const
+{
+    const juce::ScopedLock sl (analysisLock);
+    return isSpectral() ? phaseCurve : PhaseCurve();
+}
+
+void KickBassPhaseAlignAudioProcessor::setPhaseCurve (const PhaseCurve& c)
+{
+    const juce::ScopedLock sl (analysisLock);
+    phaseCurve = c;
+}
+
+PhaseCurve KickBassPhaseAlignAudioProcessor::wantedCurve() const
+{
+    return apvts.getRawParameterValue ("bypass")->load() > 0.5f ? PhaseCurve() : getPhaseCurve();
+}
+
+void KickBassPhaseAlignAudioProcessor::loadCurve (const PhaseCurve& curve, int filter)
+{
+    auto ir = makePhaseFilter (curve, currentSampleRate, curveHalf);
+
+    // Uno zero in piu' o in meno in coda: dalla lunghezza il thread audio capisce
+    // quando il filtro nuovo e' davvero installato.
+    if (phaseFilters[filter].getCurrentIRSize() == (int) ir.size())
+        ir.push_back (0.0f);
+    pendingFilterSize = (int) ir.size();
+    filterWarmup = 2 * curveHalf + juce::roundToInt (currentSampleRate * 0.07); // memoria + dissolvenza interna
+    filterFade = 0;
+
+    juce::AudioBuffer<float> buffer (1, (int) ir.size());
+    buffer.copyFrom (0, 0, ir.data(), (int) ir.size());
+    phaseFilters[filter].loadImpulseResponse (std::move (buffer), currentSampleRate, juce::dsp::Convolution::Stereo::no,
+                                     juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::no);
+    loadedCurve = curve;
+}
+
+//==============================================================================
 void KickBassPhaseAlignAudioProcessor::requestAnalysis()
 {
     const juce::ScopedLock sl (analysisLock);
@@ -245,6 +297,13 @@ void KickBassPhaseAlignAudioProcessor::run()
     {
         wait (100);
 
+        if (! filterPending)
+            if (const auto curve = wantedCurve(); curve.radians != loadedCurve.radians)
+            {
+                loadCurve (curve, activeFilter ^ 1);
+                filterPending = true;
+            }
+
         int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
         analysisFifo.prepareToRead (analysisFifo.getNumReady(), s1, n1, s2, n2);
         float peak = 0.0f;
@@ -286,12 +345,15 @@ void KickBassPhaseAlignAudioProcessor::run()
             continue;
 
         const auto current = getActiveCorrection();
-        const auto result = findBestAlignment (kick, bass, rate, current);
+        const auto result = findBestAlignment (kick, bass, rate, current, getPhaseCurve(), isSpectral());
         newSamples = 0;
 
         // Si cambia solo se ne vale la pena, per non inseguire ogni nota.
-        if (isAutoMode() && result.status == AlignResult::Status::ok && result.gainDb >= 0.5f)
+        if (isAutoMode() && result.status == AlignResult::Status::ok && result.gainDb >= 0.4f)
+        {
             storeAutoCorrection (result.correction);
+            setPhaseCurve (result.curve);
+        }
 
         const juce::ScopedLock sl (analysisLock);
         if (isAutoMode())
@@ -371,7 +433,7 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
 
     visualBpm = bpm;
     const double beatsPerSample = bpm / (60.0 * currentSampleRate);
-    const double beatLatency = playing ? latencySamples * beatsPerSample : 0.0;
+    const double beatLatency = playing ? getLatencySamples() * beatsPerSample : 0.0;
 
     int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
     visualFifo.prepareToWrite (numSamples, start1, size1, start2, size2);
@@ -386,11 +448,11 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
         if (fadeLeft == 0 && paths[activePath].settings != wanted)
         {
             activePath ^= 1;
-            paths[activePath].set (wanted, currentSampleRate, latencySamples);
+            paths[activePath].set (wanted, currentSampleRate, shiftLatency);
             fadeLeft = fadeLength;
         }
         const float fade = 1.0f - (float) fadeLeft / (float) fadeLength;
-        float dry = 0.0f, wet = 0.0f, kick = 0.0f;
+        float dry = 0.0f, kick = 0.0f;
 
         // Il sidechain va letto prima di scrivere l'uscita: i canali possono coincidere.
         for (int ch = 0; ch < scChannels; ++ch)
@@ -407,11 +469,9 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
 
             mainOut.getWritePointer (ch)[i] = out;
             dry += in;
-            wet += out;
         }
 
         dry /= (float) numChannels;
-        wet /= (float) numChannels;
         kick /= (float) juce::jmax (1, scChannels);
 
         ringPos = (ringPos + 1) & ringMask;
@@ -425,12 +485,71 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
 
         if (i < size1 + size2)
             visualFrames[(size_t) (i < size1 ? start1 + i : start2 + i - size1)]
-                = { startBeat + i * beatsPerSample - beatLatency, kick, wet };
+                = { startBeat + i * beatsPerSample - beatLatency, kick, 0.0f };
+    }
+
+    // Rotazione di fase per frequenza.
+    for (int start = 0; start < numSamples; start += maxBlock)
+    {
+        juce::AudioBuffer<float> part (mainOut.getArrayOfWritePointers(), mainOut.getNumChannels(),
+                                       start, juce::jmin (maxBlock, numSamples - start));
+        applyPhaseFilter (part);
+    }
+
+    for (int i = 0; i < size1 + size2; ++i)
+    {
+        float wet = 0.0f;
+        for (int ch = 0; ch < numChannels; ++ch)
+            wet += mainOut.getReadPointer (ch)[i];
+        visualFrames[(size_t) (i < size1 ? start1 + i : start2 + i - size1)].bass = wet / (float) numChannels;
     }
 
     visualFifo.finishedWrite (size1 + size2);
     analysisFifo.finishedWrite (aSize1 + aSize2);
     freeRunningBeat = startBeat + numSamples * beatsPerSample;
+}
+
+void KickBassPhaseAlignAudioProcessor::applyPhaseFilter (juce::AudioBuffer<float>& buffer)
+{
+    const int n = buffer.getNumSamples(), channels = juce::jmin (buffer.getNumChannels(), filterScratch.getNumChannels());
+    const int active = activeFilter;
+    const bool pending = filterPending;
+
+    if (pending)
+    {
+        for (int ch = 0; ch < channels; ++ch)
+            filterScratch.copyFrom (ch, 0, buffer, ch, 0, n);
+        auto block = juce::dsp::AudioBlock<float> (filterScratch).getSubBlock (0, (size_t) n);
+        phaseFilters[active ^ 1].process (juce::dsp::ProcessContextReplacing<float> (block));
+    }
+
+    juce::dsp::AudioBlock<float> block (buffer);
+    phaseFilters[active].process (juce::dsp::ProcessContextReplacing<float> (block));
+
+    if (! pending || phaseFilters[active ^ 1].getCurrentIRSize() != pendingFilterSize)
+        return;
+
+    if (filterWarmup > 0)
+    {
+        filterWarmup -= n;
+        return;
+    }
+
+    for (int i = 0; i < n; ++i)
+    {
+        const float mix = juce::jmin (1.0f, (float) ++filterFade / (float) fadeLength);
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            auto* d = buffer.getWritePointer (ch);
+            d[i] += mix * (filterScratch.getReadPointer (ch)[i] - d[i]);
+        }
+    }
+
+    if (filterFade >= fadeLength)
+    {
+        activeFilter = active ^ 1;
+        filterPending = false;
+    }
 }
 
 int KickBassPhaseAlignAudioProcessor::readVisualFrames (std::vector<VisualFrame>& dest)
@@ -463,6 +582,13 @@ void KickBassPhaseAlignAudioProcessor::getStateInformation (juce::MemoryBlock& d
     state.setProperty ("autoInvert", c.invert, nullptr);
     state.setProperty ("autoAllpass", c.allpass, nullptr);
     state.setProperty ("autoAllpassFreq", c.allpassFreq, nullptr);
+    {
+        const juce::ScopedLock sl (analysisLock);
+        juce::StringArray values;
+        for (auto r : phaseCurve.radians)
+            values.add (juce::String (r, 4));
+        state.setProperty ("phaseCurve", values.joinIntoString (" "), nullptr);
+    }
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -479,6 +605,12 @@ void KickBassPhaseAlignAudioProcessor::setStateInformation (const void* data, in
         c.invert      = state.getProperty ("autoInvert", false);
         c.allpass     = state.getProperty ("autoAllpass", false);
         c.allpassFreq = juce::jlimit (20.0f, 2000.0f, (float) state.getProperty ("autoAllpassFreq", 120.0f));
+        PhaseCurve curve;
+        const auto values = juce::StringArray::fromTokens (state.getProperty ("phaseCurve").toString(), " ", "");
+        if (values.size() == PhaseCurve::size)
+            for (int i = 0; i < PhaseCurve::size; ++i)
+                curve.radians[(size_t) i] = juce::jlimit (-3.2f, 3.2f, values[i].getFloatValue());
+        setPhaseCurve (curve);
         apvts.replaceState (state);
         storeAutoCorrection (c);
     }

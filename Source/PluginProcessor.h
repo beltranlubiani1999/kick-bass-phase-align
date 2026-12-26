@@ -40,11 +40,25 @@ struct Correction
     bool operator!= (const Correction& o) const { return ! (*this == o); }
 };
 
+// Rotazione di fase del basso frequenza per frequenza, in radianti, su una griglia
+// logaritmica. Fuori dalla griglia e' zero: gli acuti non vengono toccati.
+struct PhaseCurve
+{
+    static constexpr int size = 48;
+    static constexpr double lowHz = 25.0, highHz = 260.0;
+    std::array<float, size> radians {};
+
+    static double frequency (int i) { return lowHz * std::pow (highHz / lowHz, i / (size - 1.0)); }
+    float at (double frequency) const;
+    bool isFlat() const { return std::all_of (radians.begin(), radians.end(), [] (float r) { return juce::exactlyEqual (r, 0.0f); }); }
+};
+
 struct AlignResult
 {
     enum class Status { ok, alreadyAligned, noKick, noBass, noOverlap };
     Status status = Status::noKick;
     Correction correction;
+    PhaseCurve curve;
     float gainDb = 0.0f; // energia guadagnata sui bassi quando suona il kick
 };
 
@@ -53,6 +67,7 @@ class KickBassPhaseAlignAudioProcessor : public juce::AudioProcessor,
 {
 public:
     static constexpr double maxShiftMs = 25.0;
+    static constexpr double curveHalfMs = 50.0; // meta' durata del filtro di fase
 
     KickBassPhaseAlignAudioProcessor();
     ~KickBassPhaseAlignAudioProcessor() override;
@@ -98,6 +113,9 @@ public:
     AlignResult getLastAutoResult() const;       // ultimo ascolto della modalita' automatica
     Correction getActiveCorrection() const;      // manuale o automatica
     void setManualCorrection (const Correction&);
+    PhaseCurve getPhaseCurve() const; // piatta se la correzione per frequenza e' spenta
+    void setPhaseCurve (const PhaseCurve&);
+    bool isSpectral() const { return apvts.getRawParameterValue ("spectral")->load() > 0.5f; }
     void startAutoFromManual() { storeAutoCorrection (getManualCorrection()); }
     bool isAutoMode() const { return apvts.getRawParameterValue ("autoMode")->load() > 0.5f; }
 
@@ -126,7 +144,20 @@ private:
     int ringPos = 0;
 
     double currentSampleRate = 44100.0;
-    int latencySamples = 0;
+    int shiftLatency = 0, curveHalf = 0; // campioni
+    int maxBlock = 512;
+
+    // Filtri che applicano la PhaseCurve. Quello nuovo si prepara su quello a riposo,
+    // ascolta il segnale finche' la sua memoria e' piena e solo allora entra in dissolvenza.
+    juce::dsp::Convolution phaseFilters[2];
+    std::atomic<int> activeFilter { 0 };
+    std::atomic<bool> filterPending { false }; // true: anche il filtro a riposo e' del thread audio
+    int pendingFilterSize = 0, filterWarmup = 0, filterFade = 0;
+    juce::AudioBuffer<float> filterScratch;
+    void applyPhaseFilter (juce::AudioBuffer<float>&);
+    PhaseCurve loadedCurve;
+    void loadCurve (const PhaseCurve&, int filter);
+    PhaseCurve wantedCurve() const;
 
     // Ritardo fisso (= latenza) per il kick, solo per la visualizzazione.
     std::vector<float> kickDelay;
@@ -143,6 +174,7 @@ private:
 
     mutable juce::CriticalSection analysisLock; // mai preso dal thread audio
     juce::String trackName;
+    PhaseCurve phaseCurve;
     AlignResult buttonResult, autoResult;
     bool buttonResultReady = false;
     std::atomic<bool> analysisRequested { false };
