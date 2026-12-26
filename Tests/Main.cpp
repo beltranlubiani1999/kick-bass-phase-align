@@ -329,7 +329,26 @@ int main (int argc, char** argv)
         check (result.status == AlignResult::Status::noKick, "Kick assente: avvisa");
     }
 
-    if (wants ("foto"))
+    if (wants ("base"))
+    {
+        // Clic sul rosso: nella prima meta' della finestra si cancellano a 50 Hz, nella seconda si sommano.
+        ScopeData scope;
+        scope.configure (Song::rate, 120.0, 4);
+        for (int i = 0; i < 96000; ++i)
+        {
+            const auto k = (float) std::sin (juce::MathConstants<double>::twoPi * 50.0 * i / Song::rate);
+            const auto h = (float) (0.2 * std::sin (juce::MathConstants<double>::twoPi * 150.0 * i / Song::rate));
+            scope.push ({ i * 2.0 / Song::rate, 0.5f * k, (i < 48000 ? -0.4f : 0.4f) * k + h });
+        }
+        SpectrumData moment;
+        moment.configure (Song::rate);
+        const double hz = moment.captureMoment (scope, 0.25);
+        check (std::abs (hz - 50.0) < 3.0 && moment.at (hz).changeDb < -10.0f,
+               "Clic sul rosso: trova " + juce::String (hz, 1) + " Hz (vero 50), " + juce::String (moment.at (hz).changeDb, 1) + " dB");
+        check (moment.captureMoment (scope, 0.75) <= 0.0, "Clic fuori dal rosso: nessuna cancellazione");
+    }
+
+    if (wants ("foto") || only == "tempi")
     // 5) Screenshot prima e dopo.
     {
         Song s;
@@ -340,12 +359,49 @@ int main (int argc, char** argv)
         screenshot (*e, folder.getChildFile ("vuoto.png"));
         r.play (s, 6.2, e.get());
         screenshot (*e, folder.getChildFile ("prima.png"));
+        dynamic_cast<KickBassPhaseAlignAudioProcessorEditor&> (*e).pickMoment (0.132);
+        screenshot (*e, folder.getChildFile ("clic.png"));
+        dynamic_cast<KickBassPhaseAlignAudioProcessorEditor&> (*e).backToLive();
         r.set ("autoMode", 1.0f);
         r.play (s, 10.0, e.get());
         screenshot (*e, folder.getChildFile ("dopo.png"));
         dynamic_cast<KickBassPhaseAlignAudioProcessorEditor&> (*e).scopeView.setView (0.0, 0.12);
         dynamic_cast<KickBassPhaseAlignAudioProcessorEditor&> (*e).selectTrack (bassTrack);
-        e->setSize (820, 560);
+        if (only == "tempi" || only.isEmpty())
+        {
+            // Quanto costa un fotogramma a grandezza grande, vista intera e ingrandita.
+            auto& ed = dynamic_cast<KickBassPhaseAlignAudioProcessorEditor&> (*e);
+            e->setSize (1500, 950);
+            for (const double zoom : { 1.0, 0.1, 0.01 })
+            {
+                ed.scopeView.setView (0.0, zoom);
+                juce::Image image (juce::Image::ARGB, 1500, 950, true);
+                const auto started = juce::Time::getMillisecondCounterHiRes();
+                for (int i = 0; i < 60; ++i)
+                {
+                    ed.refresh();
+                    juce::Graphics g (image);
+                    e->paintEntireComponent (g, true);
+                }
+                std::cout << "      fotogramma, zoom " << zoom << ": " << juce::String ((juce::Time::getMillisecondCounterHiRes() - started) / 60.0, 1) << " ms" << std::endl;
+            }
+            ed.scopeView.setView (0.0, 1.0);
+            for (auto* part : e->getChildren())
+            {
+                juce::Image image (juce::Image::ARGB, 1500, 950, true);
+                const auto started = juce::Time::getMillisecondCounterHiRes();
+                for (int i = 0; i < 20; ++i)
+                {
+                    juce::Graphics g (image);
+                    part->paintEntireComponent (g, true);
+                }
+                const auto ms = (juce::Time::getMillisecondCounterHiRes() - started) / 20.0;
+                if (ms > 0.3)
+                    std::cout << "         " << part->getWidth() << "x" << part->getHeight() << ": " << juce::String (ms, 1) << " ms" << std::endl;
+            }
+            ed.scopeView.setView (0.0, 0.12);
+        }
+        e->setSize (900, 670);
         screenshot (*e, folder.getChildFile ("zoom.png"));
     }
 

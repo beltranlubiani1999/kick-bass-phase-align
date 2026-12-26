@@ -43,7 +43,8 @@ private:
 class ScopeView : public juce::Component
 {
 public:
-    explicit ScopeView (ScopeData& d) : data (d) {}
+    explicit ScopeView (ScopeData& d) : data (d) { setOpaque (true); }
+    void advance(); // un passo dell'animazione di zoom
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -55,15 +56,27 @@ public:
     void setView (double start, double length);
     void setSelected (int track) { selected = track; repaint(); }
     void setLowOnly (bool on) { lowOnly = on; repaint(); }
+    void mouseUp (const juce::MouseEvent&) override;
+
+    // Clic sulla striscia di fase: posizione 0..1 nella finestra.
+    std::function<void (double)> onPick;
+    void setPicked (double position) { picked = position; repaint(); } // < 0 = nessuno
 
 private:
     bool lowOnly = true;
-    void drawGrid (juce::Graphics&, juce::Rectangle<int>);
-    void drawWave (juce::Graphics&, juce::Rectangle<int>, const std::vector<float>&, juce::Colour);
+    // Griglia e onde si disegnano direttamente nei pixel: molto piu' veloce che con
+    // migliaia di rettangoli, e nitido anche con lo zoom di Windows.
+    void drawWaves (juce::Graphics&, juce::Rectangle<int>);
+    void columnRanges (int wave, int width, float height, std::vector<float>& top, std::vector<float>& bottom) const;
+    juce::Image canvas;
+    std::vector<float> tops[numTracks], bottoms[numTracks];
     void drawStrip (juce::Graphics&, juce::Rectangle<int>);
 
     ScopeData& data;
     int selected = kickTrack;
+    double picked = -1.0;
+    juce::Rectangle<int> stripArea() const { return getLocalBounds().withTrimmedBottom (18).removeFromBottom (18); }
+    double targetStart = 0.0, targetLength = 1.0;
     double viewStart = 0.0, viewLength = 1.0, dragStart = 0.0; // frazioni della finestra
     juce::Point<int> mouse { -1, -1 };
 };
@@ -72,13 +85,29 @@ private:
 class SpectrumView : public juce::Component
 {
 public:
-    explicit SpectrumView (SpectrumData& d) : data (d) {}
+    explicit SpectrumView (SpectrumData& d) : data (d) { setOpaque (true); }
+    void advance(); // le curve scivolano verso i valori nuovi
     void setCurve (const PhaseCurve& c) { curve = c; }
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent& e) override { mouse = e.getPosition(); repaint(); }
     void mouseExit (const juce::MouseEvent&) override   { mouse = { -1, -1 }; repaint(); }
+    void mouseDown (const juce::MouseEvent&) override;
+
+    // Mostra un momento fermo al posto della media dal vivo, con la frequenza evidenziata.
+    void showMoment (const SpectrumData*, const juce::String& caption, double hz);
+    std::function<void()> onBackToLive;
 
 private:
+    const SpectrumData& shown() const { return moment != nullptr ? *moment : data; }
+    double frequencyAt (double x) const;
+    float positionOf (double hz) const;
+
+    const SpectrumData* moment = nullptr;
+    juce::String caption;
+    double pinnedHz = 0.0;
+    std::vector<SpectrumData::Point> points; // una per pixel
+    bool snap = true;
+
     SpectrumData& data;
     PhaseCurve curve;
     juce::Point<int> mouse { -1, -1 };

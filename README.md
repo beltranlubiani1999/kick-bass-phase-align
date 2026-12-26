@@ -9,6 +9,9 @@ Plugin VST3 per mettere in fase il **basso** rispetto al **kick**.
   momenti in cui i bassi si cancellano.
 - **Frequenze**: spettro di kick, basso e somma. In rosso, con Hz e dB persi, i
   punti in cui si cancellano.
+- **Clic sul rosso**: un clic sulla striscia sotto le onde ferma lo spettro su quel
+  momento e segna la frequenza che si cancella. Un clic su una colonna rossa dello
+  spettro tiene fissi Hz e dB. Un clic fuori dal rosso torna dal vivo.
 - **AUTOMATICO**: mentre suona il kick, la parte grave del basso (sotto i 90 Hz
   circa) segue istante per istante l'onda del kick. Funziona anche se il basso
   riparte con una fase diversa a ogni nota, a finestra chiusa e nell'export.

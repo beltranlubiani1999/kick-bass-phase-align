@@ -17,6 +17,7 @@ void ScopeData::configure (double sampleRate, double bpm, int beats)
     const auto n = (size_t) juce::jlimit (64, 1 << 21, (int) std::ceil (windowMs * 0.001 * sampleRate));
     for (auto* v : { &kick, &bass, &sum, &kickLow, &bassLow, &sumLow })
         v->assign (n, 0.0f);
+    blocks.assign (n / blockSize + 1, {});
 
     for (int i = 0; i < 2; ++i)
     {
@@ -31,6 +32,7 @@ void ScopeData::clear()
 {
     for (auto* v : { &kick, &bass, &sum, &kickLow, &bassLow, &sumLow })
         std::fill (v->begin(), v->end(), 0.0f);
+    std::fill (blocks.begin(), blocks.end(), Block());
     lastIndex = -1;
 }
 
@@ -60,7 +62,46 @@ void ScopeData::push (const VisualFrame& f)
         bassLow[i] = bl;
         sumLow[i] = kl + bl;
     }
+
+    if (lastIndex >= 0 && lastIndex / blockSize != index / blockSize)
+        summarise (lastIndex / blockSize);
     lastIndex = index;
+}
+
+const std::vector<float>& ScopeData::wave (int w) const
+{
+    const std::vector<float>* all[] { &kick, &bass, &sum, &kickLow, &bassLow, &sumLow };
+    return *all[w];
+}
+
+float ScopeData::peak (int w) const
+{
+    float p = 0.0f;
+    for (auto& b : blocks)
+        p = juce::jmax (p, b.hi[w], -b.lo[w]);
+    return p;
+}
+
+void ScopeData::summarise (int index)
+{
+    Block b;
+    const int from = index * blockSize, count = juce::jmin (blockSize, size() - from);
+    if (count <= 0)
+        return;
+    for (int w = 0; w < numWaves; ++w)
+    {
+        const auto range = juce::FloatVectorOperations::findMinAndMax (wave (w).data() + from, count);
+        b.lo[w] = range.getStart();
+        b.hi[w] = range.getEnd();
+    }
+    for (int i = from; i < from + count; ++i)
+    {
+        const float k = kickLow[(size_t) i], l = bassLow[(size_t) i];
+        b.kk += k * k;
+        b.bb += l * l;
+        b.kb += k * l;
+    }
+    blocks[(size_t) index] = b;
 }
 
 //==============================================================================
@@ -161,6 +202,58 @@ void SpectrumData::analyse()
         powBass[k] += alpha * ((br * br + bi * bi) * scale - powBass[k]);
         cross[k]   += alpha * ((kr * br + ki * bi) * scale - cross[k]);
     }
+}
+
+double SpectrumData::captureMoment (const ScopeData& scope, double position)
+{
+    const int n = scope.size();
+    if (length == 0 || n == 0)
+        return 0.0;
+
+    // 100 ms attorno al punto: abbastanza corti da isolare il momento, abbastanza
+    // lunghi da distinguere le note gravi.
+    const int span = juce::jmin (length, n, (int) (0.1 * rate));
+    const int centre = (int) (position * n);
+    std::fill (workKick.begin(), workKick.end(), 0.0f);
+    std::fill (workBass.begin(), workBass.end(), 0.0f);
+    for (int i = 0; i < span; ++i)
+    {
+        const auto from = (size_t) (((centre - span / 2 + i) % n + n) % n);
+        const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) span);
+        workKick[(size_t) i] = scope.kick[from] * w;
+        workBass[(size_t) i] = scope.bass[from] * w;
+    }
+    fft->performRealOnlyForwardTransform (workKick.data(), true);
+    fft->performRealOnlyForwardTransform (workBass.data(), true);
+
+    const float scale = juce::square (4.0f / (float) span);
+    const double hzPerBin = rate / (length * pad);
+    float lowest = 0.0f, loudest = 0.0f;
+    size_t worst = 0;
+    for (size_t k = 0; k < powKick.size(); ++k)
+    {
+        const float kr = workKick[2 * k], ki = workKick[2 * k + 1], br = workBass[2 * k], bi = workBass[2 * k + 1];
+        powKick[k] = (kr * kr + ki * ki) * scale;
+        powBass[k] = (br * br + bi * bi) * scale;
+        cross[k]   = (kr * br + ki * bi) * scale;
+
+        const double hz = (double) k * hzPerBin;
+        if (hz < 20.0 || hz > 1000.0)
+            continue;
+        loudest = juce::jmax (loudest, powKick[k] + powBass[k]);
+        if (cross[k] < lowest)
+        {
+            lowest = cross[k];
+            worst = k;
+        }
+    }
+    frames = 1;
+
+    // Meno di 1 dB perso, o segnale quasi assente: non e' una cancellazione.
+    const float energy = powKick[worst] + powBass[worst];
+    if (worst == 0 || energy < loudest * 0.004f || energy + 2.0f * lowest > energy * 0.794f)
+        return 0.0;
+    return (double) worst * hzPerBin;
 }
 
 SpectrumData::Point SpectrumData::at (double frequency) const
