@@ -20,7 +20,8 @@ KickBassPhaseAlignAudioProcessorEditor::KickBassPhaseAlignAudioProcessorEditor (
 
     for (auto* c : std::initializer_list<juce::Component*> { &trackList, &scopeView, &spectrumView, &windowBox, &freezeButton,
              &autoButton, &alignButton, &statusLabel, &delayLabel, &delaySlider,
-             &allpassFreqSlider, &polarityButton, &allpassButton, &spectralButton, &bypassButton })
+             &allpassFreqSlider, &polarityButton, &allpassButton, &spectralButton, &bypassButton,
+             &followSlider, &followLabel, &lowOnlyButton })
         addAndMakeVisible (c);
 
     int id = 1;
@@ -44,16 +45,6 @@ KickBassPhaseAlignAudioProcessorEditor::KickBassPhaseAlignAudioProcessorEditor (
     autoAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "autoMode", autoButton);
     autoButton.onClick = [this]
     {
-        // Il suono non deve saltare quando si passa da una modalita' all'altra.
-        if (autoButton.getToggleState())
-        {
-            processor.startAutoFromManual();
-        }
-        else
-        {
-            const Correction c = shownCorrection;
-            processor.setManualCorrection (c);
-        }
         buttonMessage.clear();
     };
 
@@ -72,13 +63,24 @@ KickBassPhaseAlignAudioProcessorEditor::KickBassPhaseAlignAudioProcessorEditor (
     polarityButton.setButtonText (utf8 ("Inverti polarità"));
     allpassButton.setButtonText ("Ruota la fase");
 
-    for (auto* s : { &delaySlider, &allpassFreqSlider })
+    for (auto* s : { &delaySlider, &allpassFreqSlider, &followSlider })
     {
         s->setSliderStyle (juce::Slider::LinearHorizontal);
         s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 74, 24);
     }
     delayAttachment = std::make_unique<SliderAttachment> (processor.apvts, "delayMs", delaySlider);
     allpassFreqAttachment = std::make_unique<SliderAttachment> (processor.apvts, "allpassFreq", allpassFreqSlider);
+    followAttachment = std::make_unique<SliderAttachment> (processor.apvts, "follow", followSlider);
+    followSlider.setTextValueSuffix (" %");
+    followSlider.setDoubleClickReturnValue (true, 75.0);
+    followLabel.setText ("Quanto il basso segue il kick", juce::dontSendNotification);
+    lowOnlyButton.setToggleState (processor.apvts.state.getProperty ("viewLowOnly", true), juce::dontSendNotification);
+    scopeView.setLowOnly (lowOnlyButton.getToggleState());
+    lowOnlyButton.onClick = [this]
+    {
+        scopeView.setLowOnly (lowOnlyButton.getToggleState());
+        processor.apvts.state.setProperty ("viewLowOnly", lowOnlyButton.getToggleState(), nullptr);
+    };
     delaySlider.setDoubleClickReturnValue (true, 0.0);
     delaySlider.setNumDecimalPlacesToDisplay (2);
     allpassFreqSlider.setTextValueSuffix (" Hz");
@@ -123,6 +125,8 @@ void KickBassPhaseAlignAudioProcessorEditor::resized()
     freezeButton.setBounds (header.removeFromRight (124));
     header.removeFromRight (8);
     windowBox.setBounds (header.removeFromRight (90));
+    header.removeFromRight (8);
+    lowOnlyButton.setBounds (header.removeFromRight (170));
     area.removeFromTop (10);
 
     auto left = area.removeFromLeft (250);
@@ -132,18 +136,18 @@ void KickBassPhaseAlignAudioProcessorEditor::resized()
     trackList.setBounds (left.removeFromTop (numTracks * TrackList::rowHeight));
     left.removeFromTop (8);
     autoButton.setBounds (left.removeFromTop (40));
-    left.removeFromTop (6);
-    alignButton.setBounds (left.removeFromTop (30));
+    followLabel.setBounds (left.removeFromTop (22));
+    followSlider.setBounds (left.removeFromTop (26));
+    statusLabel.setBounds (left.removeFromTop (58));
 
     allpassFreqSlider.setBounds (left.removeFromBottom (28));
     allpassButton.setBounds (left.removeFromBottom (26));
     polarityButton.setBounds (left.removeFromBottom (26));
     delaySlider.setBounds (left.removeFromBottom (28));
     delayLabel.setBounds (left.removeFromBottom (22));
-    left.removeFromTop (4);
-    spectralButton.setBounds (left.removeFromTop (26));
-    left.removeFromTop (4);
-    statusLabel.setBounds (left);
+    left.removeFromBottom (4);
+    spectralButton.setBounds (left.removeFromBottom (26));
+    alignButton.setBounds (left.removeFromBottom (30));
 
     // A destra: forme d'onda e frequenze.
     scopeView.setBounds (area.removeFromTop (area.getHeight() * 54 / 100));
@@ -173,7 +177,7 @@ void KickBassPhaseAlignAudioProcessorEditor::updateTrackList()
     const auto ms = processor.getActiveCorrection().delayMs;
     trackList.setRow (kickTrack, { "Kick (sidechain)", "riferimento, " + level (scope.kick) });
     trackList.setRow (bassTrack, { name.isEmpty() ? juce::String ("Basso") : name + " (basso)",
-                                   (ms > 0.0f ? "+" : "") + juce::String (ms, 2) + " ms, " + level (scope.bass) });
+                                   (processor.isAutoMode() ? juce::String ("segue il kick, ") : (ms > 0.0f ? "+" : "") + juce::String (ms, 2) + " ms, ") + level (scope.bass) });
     trackList.setRow (sumTrack, { "Kick + basso insieme", level (scope.sum) });
 }
 
@@ -197,7 +201,7 @@ void KickBassPhaseAlignAudioProcessorEditor::updateStatus()
     {
         if (s == Status::noKick)    return utf8 ("Non sento il kick: sceglilo nel menu Sidechain di Ableton");
         if (s == Status::noBass)    return "Non sento il basso su questa traccia";
-        if (s == Status::noOverlap) return utf8 ("Kick e basso non si sovrappongono: niente da correggere");
+        if (s == Status::noOverlap) return utf8 ("Una correzione fissa qui non basta: usa AUTOMATICO");
         return {};
     };
 
@@ -221,10 +225,10 @@ void KickBassPhaseAlignAudioProcessorEditor::updateStatus()
     const bool automatic = processor.isAutoMode();
     if (automatic)
     {
-        const auto last = processor.getLastAutoResult();
-        message = "In ascolto: " + describe (processor.getActiveCorrection(), processor.getPhaseCurve());
-        if (spectrum.hasData() && problem (last.status).isNotEmpty())
-            message = problem (last.status);
+        const auto& f = processor.getFollower();
+        const auto percent = [] (float v) { return juce::String (juce::roundToInt (juce::jmax (0.0f, v) * 100.0f)) + "%"; };
+        message = f.active ? "Bassi in fase col kick:\nprima " + percent (f.matchBefore) + ", ora " + percent (f.matchAfter)
+                           : utf8 ("Aspetto che kick e basso suonino insieme. Se non succede, controlla il Sidechain");
     }
     else if (message.isEmpty())
     {
@@ -233,8 +237,10 @@ void KickBassPhaseAlignAudioProcessorEditor::updateStatus()
     statusLabel.setText (message, juce::dontSendNotification);
 
     alignButton.setEnabled (! automatic && ! processor.isAnalysisPending());
-    for (auto* c : std::initializer_list<juce::Component*> { &delaySlider, &delayLabel, &polarityButton, &allpassButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &delaySlider, &delayLabel, &polarityButton, &allpassButton, &spectralButton })
         c->setEnabled (! automatic);
+    for (auto* c : std::initializer_list<juce::Component*> { &followSlider, &followLabel })
+        c->setEnabled (automatic);
     allpassFreqSlider.setEnabled (! automatic && allpassButton.getToggleState());
 }
 

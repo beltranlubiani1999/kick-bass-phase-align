@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include "Follower.h"
 
 //==============================================================================
 // KickBassPhaseAlign
@@ -110,13 +111,12 @@ public:
     void requestAnalysis();                      // pulsante "Allinea ora"
     bool isAnalysisPending() const { return analysisRequested.load(); }
     bool takeAnalysisResult (AlignResult& dest); // risultato del pulsante, una volta sola
-    AlignResult getLastAutoResult() const;       // ultimo ascolto della modalita' automatica
-    Correction getActiveCorrection() const;      // manuale o automatica
+    Correction getActiveCorrection() const;      // in automatico e' vuota: ci pensa il Follower
+    const Follower& getFollower() const { return follower; }
     void setManualCorrection (const Correction&);
     PhaseCurve getPhaseCurve() const; // piatta se la correzione per frequenza e' spenta
     void setPhaseCurve (const PhaseCurve&);
     bool isSpectral() const { return apvts.getRawParameterValue ("spectral")->load() > 0.5f; }
-    void startAutoFromManual() { storeAutoCorrection (getManualCorrection()); }
     bool isAutoMode() const { return apvts.getRawParameterValue ("autoMode")->load() > 0.5f; }
 
 private:
@@ -147,13 +147,16 @@ private:
     int shiftLatency = 0, curveHalf = 0; // campioni
     int maxBlock = 512;
 
+    Follower follower;                   // modalita' automatica
+    juce::SmoothedValue<float> followMix;
+
     // Filtri che applicano la PhaseCurve. Quello nuovo si prepara su quello a riposo,
     // ascolta il segnale finche' la sua memoria e' piena e solo allora entra in dissolvenza.
     juce::dsp::Convolution phaseFilters[2];
     std::atomic<int> activeFilter { 0 };
     std::atomic<bool> filterPending { false }; // true: anche il filtro a riposo e' del thread audio
     int pendingFilterSize = 0, filterWarmup = 0, filterFade = 0;
-    juce::AudioBuffer<float> filterScratch;
+    juce::AudioBuffer<float> filterScratch, followBuffer;
     void applyPhaseFilter (juce::AudioBuffer<float>&);
     PhaseCurve loadedCurve;
     void loadCurve (const PhaseCurve&, int filter);
@@ -175,16 +178,9 @@ private:
     mutable juce::CriticalSection analysisLock; // mai preso dal thread audio
     juce::String trackName;
     PhaseCurve phaseCurve;
-    AlignResult buttonResult, autoResult;
+    AlignResult buttonResult;
     bool buttonResultReady = false;
     std::atomic<bool> analysisRequested { false };
-
-    std::atomic<float> autoDelayMs { 0.0f }, autoAllpassFreq { 120.0f };
-    std::atomic<bool> autoInvert { false }, autoAllpass { false };
-    std::atomic<juce::uint32> autoVersion { 0 }; // dispari = scrittura in corso
-    Correction lastAutoCorrection;               // solo thread audio
-    void storeAutoCorrection (const Correction&);
-    bool loadAutoCorrection (Correction&) const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickBassPhaseAlignAudioProcessor)
 };

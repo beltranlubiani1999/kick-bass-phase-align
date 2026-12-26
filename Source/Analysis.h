@@ -17,12 +17,12 @@ public:
     int writeIndex() const { return lastIndex; }
 
     std::vector<float> kick, bass, sum;  // segnale completo
-    std::vector<float> kickLow, bassLow; // sotto i 200 Hz, per la striscia di fase
+    std::vector<float> kickLow, bassLow, sumLow; // sotto i 120 Hz circa
 
 private:
     double rate = 0.0, tempo = 0.0, windowMs = 0.0;
     int numBeats = 0, lastIndex = -1;
-    juce::dsp::IIR::Filter<float> lowKick, lowBass;
+    juce::dsp::IIR::Filter<float> lowKick[2], lowBass[2];
 };
 
 //==============================================================================

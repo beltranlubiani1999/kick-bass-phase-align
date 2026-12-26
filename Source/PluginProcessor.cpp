@@ -65,6 +65,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout
         "Auto Mode",
         false));
 
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "follow", 1 },
+        "Follow Kick",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f),
+        75.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
     return { params.begin(), params.end() };
 }
 
@@ -90,10 +97,13 @@ void KickBassPhaseAlignAudioProcessor::prepareToPlay (double sampleRate, int sam
 
     fadeLength = juce::jmax (1, juce::roundToInt (sampleRate * 0.04));
     fadeLeft = 0;
-    loadAutoCorrection (lastAutoCorrection);
     const bool bypassed = apvts.getRawParameterValue ("bypass")->load() > 0.5f;
-    paths[activePath].set (bypassed ? Correction() : isAutoMode() ? lastAutoCorrection : getManualCorrection(),
-                           sampleRate, shiftLatency);
+    paths[activePath].set (bypassed ? Correction() : getActiveCorrection(), sampleRate, shiftLatency);
+
+    jassert (getLatencySamples() >= Follower::minimumLatency (sampleRate));
+    follower.prepare (sampleRate, getLatencySamples());
+    followMix.reset (sampleRate, 0.04);
+    followMix.setCurrentAndTargetValue (isAutoMode() && ! bypassed ? 1.0f : 0.0f);
 
     // Caricato prima di prepare(): il filtro e' pronto dal primo campione.
     filterPending = false;
@@ -102,6 +112,7 @@ void KickBassPhaseAlignAudioProcessor::prepareToPlay (double sampleRate, int sam
     for (auto& f : phaseFilters)
         f.prepare ({ sampleRate, (juce::uint32) maxBlock, (juce::uint32) channels });
     filterScratch.setSize (channels, maxBlock);
+    followBuffer.setSize (2, maxBlock);
 
     analysisFifo.reset();
     startThread (juce::Thread::Priority::low);
@@ -180,44 +191,16 @@ void KickBassPhaseAlignAudioProcessor::setManualCorrection (const Correction& c)
         set ("allpassFreq", c.allpassFreq);
 }
 
-void KickBassPhaseAlignAudioProcessor::storeAutoCorrection (const Correction& c)
-{
-    ++autoVersion;
-    autoDelayMs = c.delayMs;
-    autoInvert = c.invert;
-    autoAllpass = c.allpass;
-    autoAllpassFreq = c.allpassFreq;
-    ++autoVersion;
-}
-
-// Se la scrittura e' in corso non tocca dest: si riprova al blocco successivo.
-bool KickBassPhaseAlignAudioProcessor::loadAutoCorrection (Correction& dest) const
-{
-    const auto before = autoVersion.load();
-    Correction c;
-    c.delayMs = autoDelayMs;
-    c.invert = autoInvert;
-    c.allpass = autoAllpass;
-    c.allpassFreq = autoAllpassFreq;
-    if ((before & 1) != 0 || autoVersion.load() != before)
-        return false;
-    dest = c;
-    return true;
-}
-
 Correction KickBassPhaseAlignAudioProcessor::getActiveCorrection() const
 {
-    Correction c = getManualCorrection();
-    if (isAutoMode())
-        loadAutoCorrection (c);
-    return c;
+    return isAutoMode() ? Correction() : getManualCorrection();
 }
 
 //==============================================================================
 PhaseCurve KickBassPhaseAlignAudioProcessor::getPhaseCurve() const
 {
     const juce::ScopedLock sl (analysisLock);
-    return isSpectral() ? phaseCurve : PhaseCurve();
+    return isSpectral() && ! isAutoMode() ? phaseCurve : PhaseCurve();
 }
 
 void KickBassPhaseAlignAudioProcessor::setPhaseCurve (const PhaseCurve& c)
@@ -268,12 +251,6 @@ bool KickBassPhaseAlignAudioProcessor::takeAnalysisResult (AlignResult& dest)
     return true;
 }
 
-AlignResult KickBassPhaseAlignAudioProcessor::getLastAutoResult() const
-{
-    const juce::ScopedLock sl (analysisLock);
-    return autoResult;
-}
-
 void KickBassPhaseAlignAudioProcessor::updateTrackProperties (const TrackProperties& properties)
 {
     const juce::ScopedLock sl (analysisLock);
@@ -291,7 +268,6 @@ void KickBassPhaseAlignAudioProcessor::run()
     const double rate = currentSampleRate;
     const auto historyLength = (size_t) (4.0 * rate), minimum = (size_t) (2.0 * rate);
     std::vector<float> kick, bass;
-    size_t newSamples = 0;
 
     while (! threadShouldExit())
     {
@@ -327,10 +303,6 @@ void KickBassPhaseAlignAudioProcessor::run()
             kick.resize (oldSize);
             bass.resize (oldSize);
         }
-        else
-        {
-            newSamples += (size_t) (n1 + n2);
-        }
 
         if (kick.size() > historyLength)
         {
@@ -340,30 +312,15 @@ void KickBassPhaseAlignAudioProcessor::run()
         }
 
         const bool requested = analysisRequested.load();
-        const bool automatic = isAutoMode() && newSamples >= (size_t) rate;
-        if (kick.size() < minimum || ! (requested || automatic))
+        if (kick.size() < minimum || ! requested)
             continue;
 
         const auto current = getActiveCorrection();
         const auto result = findBestAlignment (kick, bass, rate, current, getPhaseCurve(), isSpectral());
-        newSamples = 0;
-
-        // Si cambia solo se ne vale la pena, per non inseguire ogni nota.
-        if (isAutoMode() && result.status == AlignResult::Status::ok && result.gainDb >= 0.4f)
-        {
-            storeAutoCorrection (result.correction);
-            setPhaseCurve (result.curve);
-        }
-
         const juce::ScopedLock sl (analysisLock);
-        if (isAutoMode())
-            autoResult = result;
-        if (requested)
-        {
-            buttonResult = result;
-            buttonResultReady = true;
-            analysisRequested = false;
-        }
+        buttonResult = result;
+        buttonResultReady = true;
+        analysisRequested = false;
     }
 }
 
@@ -408,10 +365,14 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
     if (numChannels == 0 || numSamples == 0)
         return;
 
-    loadAutoCorrection (lastAutoCorrection);
     const bool bypassed = apvts.getRawParameterValue ("bypass")->load() > 0.5f;
-    const Correction wanted = bypassed ? Correction() : isAutoMode() ? lastAutoCorrection : getManualCorrection();
+    const Correction wanted = bypassed ? Correction() : getActiveCorrection();
+    followMix.setTargetValue (isAutoMode() && ! bypassed ? 1.0f : 0.0f);
+    follower.setMaxShift (apvts.getRawParameterValue ("follow")->load() * 0.4f); // 100% = 40 Hz
     const int ringMask = (int) inputRing[0].size() - 1;
+
+    if (followBuffer.getNumSamples() < numSamples) // solo se l'host supera il blocco promesso
+        followBuffer.setSize (2, numSamples);
 
     // --- Posizione musicale ---
     double bpm = visualBpm.load();
@@ -452,7 +413,7 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
             fadeLeft = fadeLength;
         }
         const float fade = 1.0f - (float) fadeLeft / (float) fadeLength;
-        float dry = 0.0f, kick = 0.0f;
+        float dry = 0.0f, kick = 0.0f, bassIn[2] {}, follow[2] {};
 
         // Il sidechain va letto prima di scrivere l'uscita: i canali possono coincidere.
         for (int ch = 0; ch < scChannels; ++ch)
@@ -462,6 +423,7 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
         {
             const float in = mainIn.getReadPointer (ch)[i];
             inputRing[ch][(size_t) ringPos] = in;
+            bassIn[ch] = in;
 
             float out = paths[activePath].process (inputRing[ch], ringPos, ch);
             if (fadeLeft > 0)
@@ -473,6 +435,12 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
 
         dry /= (float) numChannels;
         kick /= (float) juce::jmax (1, scChannels);
+
+        // La correzione del Follower ha gia' la latenza totale: si somma alla fine.
+        follower.process (kick, bassIn, numChannels, follow);
+        const float mix = followMix.getNextValue();
+        for (int ch = 0; ch < numChannels; ++ch)
+            followBuffer.setSample (ch, i, mix * follow[ch]);
 
         ringPos = (ringPos + 1) & ringMask;
         fadeLeft = juce::jmax (0, fadeLeft - 1);
@@ -495,6 +463,9 @@ void KickBassPhaseAlignAudioProcessor::processBlock (juce::AudioBuffer<float>& b
                                        start, juce::jmin (maxBlock, numSamples - start));
         applyPhaseFilter (part);
     }
+
+    for (int ch = 0; ch < numChannels; ++ch)
+        mainOut.addFrom (ch, 0, followBuffer, ch, 0, numSamples);
 
     for (int i = 0; i < size1 + size2; ++i)
     {
@@ -573,15 +544,6 @@ juce::AudioProcessorEditor* KickBassPhaseAlignAudioProcessor::createEditor()
 void KickBassPhaseAlignAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    Correction c;
-    c.delayMs = autoDelayMs;
-    c.invert = autoInvert;
-    c.allpass = autoAllpass;
-    c.allpassFreq = autoAllpassFreq;
-    state.setProperty ("autoDelayMs", c.delayMs, nullptr);
-    state.setProperty ("autoInvert", c.invert, nullptr);
-    state.setProperty ("autoAllpass", c.allpass, nullptr);
-    state.setProperty ("autoAllpassFreq", c.allpassFreq, nullptr);
     {
         const juce::ScopedLock sl (analysisLock);
         juce::StringArray values;
@@ -599,12 +561,6 @@ void KickBassPhaseAlignAudioProcessor::setStateInformation (const void* data, in
     if (xmlState != nullptr && xmlState->hasTagName (apvts.state.getType()))
     {
         const auto state = juce::ValueTree::fromXml (*xmlState);
-        const auto limit = (float) maxShiftMs;
-        Correction c;
-        c.delayMs     = juce::jlimit (-limit, limit, (float) state.getProperty ("autoDelayMs", 0.0f));
-        c.invert      = state.getProperty ("autoInvert", false);
-        c.allpass     = state.getProperty ("autoAllpass", false);
-        c.allpassFreq = juce::jlimit (20.0f, 2000.0f, (float) state.getProperty ("autoAllpassFreq", 120.0f));
         PhaseCurve curve;
         const auto values = juce::StringArray::fromTokens (state.getProperty ("phaseCurve").toString(), " ", "");
         if (values.size() == PhaseCurve::size)
@@ -612,7 +568,6 @@ void KickBassPhaseAlignAudioProcessor::setStateInformation (const void* data, in
                 curve.radians[(size_t) i] = juce::jlimit (-3.2f, 3.2f, values[i].getFloatValue());
         setPhaseCurve (curve);
         apvts.replaceState (state);
-        storeAutoCorrection (c);
     }
 }
 

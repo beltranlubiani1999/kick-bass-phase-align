@@ -9,10 +9,13 @@ Plugin VST3 per mettere in fase il **basso** rispetto al **kick**.
   momenti in cui i bassi si cancellano.
 - **Frequenze**: spettro di kick, basso e somma. In rosso, con Hz e dB persi, i
   punti in cui si cancellano.
-- **AUTOMATICO**: il plugin ascolta di continuo le due tracce e corregge da solo
-  spostamento, polarita' e fase. Funziona anche a finestra chiusa.
-  Durante l'export tiene ferma l'ultima correzione trovata.
-- **Correggi fase per frequenza** (acceso di base): oltre a spostare il basso, ne
+- **AUTOMATICO**: mentre suona il kick, la parte grave del basso (sotto i 90 Hz
+  circa) segue istante per istante l'onda del kick. Funziona anche se il basso
+  riparte con una fase diversa a ogni nota, a finestra chiusa e nell'export.
+  *Quanto il basso segue il kick* decide di quanti Hz la nota del basso si puo'
+  spostare durante il colpo (100% = 40 Hz).
+- **Mostra solo i bassi**: disegna le onde sotto i 120 Hz, dove conta la fase.
+- **Correggi fase per frequenza** (per "Allinea una volta"): oltre a spostare il basso, ne
   ruota la fase in modo diverso a ogni frequenza fra 25 e 260 Hz, perche' l'onda
   segua quella del kick. I volumi e gli acuti non cambiano.
 - **Allinea una volta**: fa la stessa analisi una volta e scrive il risultato nei

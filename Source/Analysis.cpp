@@ -15,19 +15,21 @@ void ScopeData::configure (double sampleRate, double bpm, int beats)
     windowMs = beats * 60000.0 / bpm;
 
     const auto n = (size_t) juce::jlimit (64, 1 << 21, (int) std::ceil (windowMs * 0.001 * sampleRate));
-    for (auto* v : { &kick, &bass, &sum, &kickLow, &bassLow })
+    for (auto* v : { &kick, &bass, &sum, &kickLow, &bassLow, &sumLow })
         v->assign (n, 0.0f);
 
-    lowKick.coefficients = Coeffs::makeLowPass (sampleRate, 200.0f);
-    lowBass.coefficients = Coeffs::makeLowPass (sampleRate, 200.0f);
-    lowKick.reset();
-    lowBass.reset();
+    for (int i = 0; i < 2; ++i)
+    {
+        lowKick[i].coefficients = lowBass[i].coefficients = Coeffs::makeLowPass (sampleRate, 120.0f);
+        lowKick[i].reset();
+        lowBass[i].reset();
+    }
     lastIndex = -1;
 }
 
 void ScopeData::clear()
 {
-    for (auto* v : { &kick, &bass, &sum, &kickLow, &bassLow })
+    for (auto* v : { &kick, &bass, &sum, &kickLow, &bassLow, &sumLow })
         std::fill (v->begin(), v->end(), 0.0f);
     lastIndex = -1;
 }
@@ -40,8 +42,8 @@ void ScopeData::push (const VisualFrame& f)
 
     const double phase = f.beat / numBeats;
     const int index = juce::jlimit (0, n - 1, (int) ((phase - std::floor (phase)) * n));
-    const float kl = lowKick.processSample (f.kick);
-    const float bl = lowBass.processSample (f.bass);
+    const float kl = lowKick[1].processSample (lowKick[0].processSample (f.kick));
+    const float bl = lowBass[1].processSample (lowBass[0].processSample (f.bass));
 
     // Riempie i pochi indici saltati quando il tempo non coincide al campione.
     int gap = lastIndex < 0 ? 1 : (index - lastIndex + n) % n;
@@ -56,6 +58,7 @@ void ScopeData::push (const VisualFrame& f)
         sum[i] = f.kick + f.bass;
         kickLow[i] = kl;
         bassLow[i] = bl;
+        sumLow[i] = kl + bl;
     }
     lastIndex = index;
 }

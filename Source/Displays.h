@@ -54,8 +54,10 @@ public:
     void resetZoom();
     void setView (double start, double length);
     void setSelected (int track) { selected = track; repaint(); }
+    void setLowOnly (bool on) { lowOnly = on; repaint(); }
 
 private:
+    bool lowOnly = true;
     void drawGrid (juce::Graphics&, juce::Rectangle<int>);
     void drawWave (juce::Graphics&, juce::Rectangle<int>, const std::vector<float>&, juce::Colour);
     void drawStrip (juce::Graphics&, juce::Rectangle<int>);

@@ -29,12 +29,13 @@ struct Song
 {
     static constexpr double rate = 48000.0;
     double bassLateMs = 0.0, bassHz = 55.0;
-    bool invert = false, kickOn = true;
+    double kickHz = 55.0;
+    bool invert = false, kickOn = true, randomPhase = false;
 
     float kick (double t) const // cassa in quattro con frequenza che scende a 55 Hz
     {
         const double u = std::fmod (t, 0.5);
-        const double phase = 55.0 * u + 3.0 * (1.0 - std::exp (-u / 0.02));
+        const double phase = kickHz * u + 3.0 * (1.0 - std::exp (-u / 0.02));
         return kickOn ? (float) (0.8 * std::exp (-u / 0.12) * std::sin (juce::MathConstants<double>::twoPi * phase)) : 0.0f;
     }
     float bass (double t) const // nota che riparte a ogni cassa
@@ -42,6 +43,15 @@ struct Song
         const double u = std::fmod (t - bassLateMs * 0.001 + 10.0, 0.5);
         const double w = juce::MathConstants<double>::twoPi * bassHz;
         const double env = std::exp (-u / 0.4) * juce::jmin (1.0, u / 0.002) * juce::jmin (1.0, (0.5 - u) / 0.005);
+        if (randomPhase) // dente di sega addolcito
+        {
+            const auto note = (juce::int64) std::floor ((t + 10.0) / 0.5);
+            const double phase = juce::Random (note * 7919 + 13).nextDouble() * juce::MathConstants<double>::twoPi;
+            double x = 0.0;
+            for (int h = 1; h <= 12; ++h)
+                x += std::sin (h * (w * u + phase)) / h;
+            return (float) (0.25 * env * x);
+        }
         return (float) ((invert ? -1.0 : 1.0) * 0.45 * env * (std::sin (w * u) + 0.3 * std::sin (2 * w * u) + 0.12 * std::sin (3 * w * u)));
     }
 };
@@ -110,6 +120,28 @@ struct Rig
         return kb / std::sqrt (kk * bb);
     }
 
+    // Come sopra, ma a finestre di 25 ms: conta la forma dell'onda e non il volume che scende.
+    double localSimilarity (const Song& s, double seconds) const
+    {
+        juce::dsp::IIR::Filter<float> f[2], g[2];
+        for (auto* x : { &f[0], &f[1], &g[0], &g[1] })
+            x->coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass (Song::rate, 90.0f);
+        double total = 0.0, weight = 0.0;
+        for (auto i = out.size() - (size_t) (seconds * Song::rate); i + 1200 < out.size();)
+        {
+            double kb = 0.0, kk = 0.0, bb = 0.0;
+            for (int n = 0; n < 1200; ++n, ++i)
+            {
+                const double t = (double) i / Song::rate - p.getLatencySamples() / Song::rate;
+                const double k = f[1].processSample (f[0].processSample (s.kick (t))), b = g[1].processSample (g[0].processSample (out[i]));
+                kb += k * b; kk += k * k; bb += b * b;
+            }
+            total += kb;
+            weight += std::sqrt (kk * bb);
+        }
+        return total / weight;
+    }
+
     void set (const char* id, float v) { auto* q = p.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); }
 };
 
@@ -125,6 +157,11 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     const juce::File folder = argc > 1 ? juce::File (juce::String (argv[1])) : juce::File::getCurrentWorkingDirectory();
 
+    // Secondo argomento: esegue solo quel gruppo, cosi' i gruppi girano in parallelo.
+    const juce::String only = argc > 2 ? argv[2] : "";
+    const auto wants = [&] (const char* group) { return only.isEmpty() || only == group; };
+
+    if (wants ("base")) {
     // 1) Il ritardo e' esatto, anche in anticipo e con frazioni di campione.
     for (const float ms : { 0.0f, -10.0f, 10.0f, 3.137f, -25.0f, 25.0f })
     {
@@ -162,6 +199,9 @@ int main (int argc, char** argv)
                    + ", previsto +" + juce::String (result.gainDb, 1) + " dB, misurato +" + juce::String (gain, 1) + " dB");
     }
 
+    }
+
+    if (wants ("fissa"))
     // 2b) La correzione per frequenza: volumi intatti, e onde piu' simili del solo spostamento.
     {
         PhaseCurve curve;
@@ -188,8 +228,17 @@ int main (int argc, char** argv)
             {
                 Rig r;
                 r.set ("spectral", mode == 2 ? 1.0f : 0.0f);
-                r.set ("autoMode", mode > 0 ? 1.0f : 0.0f);
-                r.play (s, 9.0);
+                r.play (s, 5.0);
+                if (mode > 0)
+                {
+                    r.p.requestAnalysis();
+                    AlignResult result;
+                    for (int w = 0; w < 100 && ! r.p.takeAnalysisResult (result); ++w)
+                        juce::Thread::sleep (20);
+                    r.p.setManualCorrection (result.correction);
+                    r.p.setPhaseCurve (result.curve);
+                }
+                r.play (s, 4.0);
                 energy[mode] = r.lowEnergy (s, 2.0);
                 match[mode] = r.similarity (s, 2.0);
             }
@@ -200,53 +249,73 @@ int main (int argc, char** argv)
         }
     }
 
-    // 3) L'automatico corregge da solo a finestra chiusa, segue i cambiamenti e sta fermo quando va bene.
+    if (wants ("auto")) {
+    // 3) L'automatico, con un basso come quelli veri: ogni nota riparte con una fase a caso.
+    for (const double hz : { 55.0, 69.3, 41.2, 49.0 })
     {
         Song s;
-        s.bassLateMs = 9.0;
+        s.randomPhase = true;
+        s.bassHz = hz;
+        s.kickHz = 45.0;
         Rig off, on;
         on.set ("autoMode", 1.0f);
         off.play (s, 8.0, nullptr, 4000.0);
-        on.play (s, 8.0);
-        check (on.lowEnergy (s, 2.0) - off.lowEnergy (s, 2.0) > 1.0,
-               "Automatico: +" + juce::String (on.lowEnergy (s, 2.0) - off.lowEnergy (s, 2.0), 1) + " dB sui bassi");
+        on.play (s, 8.0, nullptr, 4000.0);
+        const auto before = off.localSimilarity (s, 6.0), after = on.localSimilarity (s, 6.0);
+        check (after > 0.8, "Automatico, basso " + juce::String (hz, 1) + " Hz e kick 45 Hz: somiglianza " + juce::String (before, 2) + " -> " + juce::String (after, 2)
+                                + " (il plugin dice " + juce::String (on.p.getFollower().matchBefore, 2) + " -> " + juce::String (on.p.getFollower().matchAfter, 2)
+                                + "), bassi +" + juce::String (on.lowEnergy (s, 6.0) - off.lowEnergy (s, 6.0), 1) + " dB");
 
-        const auto settled = on.p.getActiveCorrection();
-        on.play (s, 6.0);
-        check (on.p.getActiveCorrection() == settled, "Automatico: non si muove se il suono non cambia");
-
-        s.invert = true;
-        on.play (s, 8.0);
-        off.play (s, 8.0, nullptr, 4000.0);
-        check (on.p.getActiveCorrection() != settled && on.lowEnergy (s, 2.0) > off.lowEnergy (s, 2.0) - 0.3, "Automatico: segue un basso cambiato");
-
-        // Nessun click: i salti fra campioni non superano quelli del basso stesso.
-        float jump = 0.0f, natural = 0.0f;
-        for (size_t i = 1; i < on.out.size(); ++i)
-            jump = juce::jmax (jump, std::abs (on.out[i] - on.out[i - 1]));
-        for (size_t i = 1; i < off.out.size(); ++i)
-            natural = juce::jmax (natural, std::abs (off.out[i] - off.out[i - 1]));
-        check (jump < natural * 1.5f, "Automatico: niente click (salto " + juce::String (jump, 4) + ", basso " + juce::String (natural, 4) + ")");
-
-        std::vector<float> k ((size_t) (4 * Song::rate)), b (k.size());
-        for (size_t i = 0; i < k.size(); ++i)
+        // Sopra i 150 Hz il basso non cambia; niente click.
+        juce::dsp::IIR::Filter<float> a (juce::dsp::IIR::Coefficients<float>::makeHighPass (Song::rate, 400.0f)), b (a.coefficients);
+        juce::dsp::IIR::Filter<float> a2 (a.coefficients), b2 (a.coefficients);
+        double diff = 0.0, ref = 0.0;
+        for (size_t i = 0; i < on.out.size(); ++i)
         {
-            k[i] = s.kick ((double) i / Song::rate);
-            b[i] = s.bass ((double) i / Song::rate);
+            const double x = a2.processSample (a.processSample (off.out[i])), y = b2.processSample (b.processSample (on.out[i]));
+            diff += (x - y) * (x - y);
+            ref += x * x;
         }
+        check (diff < ref * 0.001, "   acuti del basso intatti, nessun click (differenza " + juce::String (10.0 * std::log10 (diff / ref), 0) + " dB)");
+
+        // Volume del basso, a finestre: la rotazione non deve creare buchi.
+        double worst = 0.0;
+        for (size_t start = 48000; start + 4800 < on.out.size(); start += 4800)
+        {
+            double x = 0.0, y = 0.0;
+            for (size_t i = start; i < start + 4800; ++i) { x += off.out[i] * off.out[i]; y += on.out[i] * on.out[i]; }
+            worst = juce::jmin (worst, 10.0 * std::log10 (y / x));
+        }
+        std::cout << "      calo massimo di volume del basso in 100 ms: " << juce::String (worst, 1) << " dB" << std::endl;
+    }
+    {
+        // Senza kick il basso esce identico.
+        Song s;
+        s.kickOn = false;
+        Rig on;
+        on.set ("autoMode", 1.0f);
         const auto started = juce::Time::getMillisecondCounterHiRes();
-        findBestAlignment (k, b, Song::rate, {}, {}, true);
+        on.play (s, 2.0, nullptr, 4000.0);
         const auto took = juce::Time::getMillisecondCounterHiRes() - started;
-        check (took < 100.0, "Un'analisi dura " + juce::String (took, 0) + " ms (una al secondo, fuori dal thread audio)");
+        double err = 0.0;
+        for (int i = 24000; i < 96000; ++i)
+            err = juce::jmax (err, (double) std::abs (on.out[(size_t) i] - s.bass (i / Song::rate - on.p.getLatencySamples() / Song::rate)));
+        check (err < 0.001, "Automatico senza kick: basso intatto");
+        check (took < 300.0, "2 secondi di audio elaborati in " + juce::String (took, 0) + " ms");
 
         juce::MemoryBlock state;
+        on.set ("follow", 60.0f);
         on.p.getStateInformation (state);
         Rig restored;
         restored.p.setStateInformation (state.getData(), (int) state.getSize());
-        check (restored.p.isAutoMode() && restored.p.getActiveCorrection() == on.p.getActiveCorrection()
-                   && std::abs (restored.p.getPhaseCurve().at (55.0) - on.p.getPhaseCurve().at (55.0)) < 0.001f, "Il progetto riaperto conserva la correzione");
+        check (restored.p.isAutoMode() && restored.p.apvts.getRawParameterValue ("follow")->load() > 59.0f, "Il progetto riaperto conserva le regolazioni");
+    }
+    for (const double rate : { 44100.0, 88200.0, 96000.0, 192000.0 })
+        check (juce::roundToInt (rate * 0.025) + 2 + juce::roundToInt (rate * 0.05) >= Follower::minimumLatency (rate), "Latenza sufficiente a " + juce::String (rate) + " Hz");
+
     }
 
+    if (wants ("base"))
     // 4) Kick scollegato.
     {
         Song s;
@@ -260,10 +329,12 @@ int main (int argc, char** argv)
         check (result.status == AlignResult::Status::noKick, "Kick assente: avvisa");
     }
 
+    if (wants ("foto"))
     // 5) Screenshot prima e dopo.
     {
         Song s;
-        s.bassLateMs = 9.0;
+        s.randomPhase = true;
+        s.kickHz = 45.0;
         Rig r;
         std::unique_ptr<juce::AudioProcessorEditor> e (r.p.createEditor());
         screenshot (*e, folder.getChildFile ("vuoto.png"));

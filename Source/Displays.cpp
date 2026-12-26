@@ -186,7 +186,9 @@ void ScopeView::paint (juce::Graphics& g)
         g.reduceClipRegion (wave);
         drawGrid (g, wave);
 
-        const std::vector<float>* waves[] { &data.kick, &data.bass, &data.sum };
+        const std::vector<float>* waves[] { lowOnly ? &data.kickLow : &data.kick,
+                                              lowOnly ? &data.bassLow : &data.bass,
+                                              lowOnly ? &data.sumLow : &data.sum };
         for (const int t : { sumTrack, bassTrack, kickTrack })
             if (t != selected)
                 drawWave (g, wave, *waves[t], trackColour (t).withAlpha (t == sumTrack ? 0.13f : 0.36f));
@@ -303,7 +305,7 @@ void SpectrumView::paint (juce::Graphics& g)
     }
     g.setColour (Theme::dimText);
     g.setFont (uiFont (11.0f));
-    g.drawText (curve.isFlat() ? "nessuna correzione per frequenza" : "correzione della fase", phaseStrip.reduced (6, 0), juce::Justification::centredRight);
+    g.drawText (curve.isFlat() ? "" : "correzione della fase", phaseStrip.reduced (6, 0), juce::Justification::centredRight);
     g.setFont (uiFont (12.0f));
 
     std::vector<SpectrumData::Point> points ((size_t) w);

@@ -41,12 +41,14 @@ private:
     juce::TextButton freezeButton { "Ferma immagine" };
     juce::TextButton autoButton, alignButton { "Allinea una volta" };
     juce::Label statusLabel, delayLabel;
-    juce::Slider delaySlider, allpassFreqSlider;
+    juce::Slider delaySlider, allpassFreqSlider, followSlider;
+    juce::Label followLabel;
+    juce::ToggleButton lowOnlyButton { "Mostra solo i bassi" };
     juce::ToggleButton polarityButton, allpassButton, spectralButton { "Correggi fase per frequenza" }, bypassButton { "Bypass" };
 
     juce::String buttonMessage;
 
-    std::unique_ptr<SliderAttachment> delayAttachment, allpassFreqAttachment;
+    std::unique_ptr<SliderAttachment> delayAttachment, allpassFreqAttachment, followAttachment;
     std::unique_ptr<ButtonAttachment> polarityAttachment, allpassAttachment, bypassAttachment, autoAttachment, spectralAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickBassPhaseAlignAudioProcessorEditor)
