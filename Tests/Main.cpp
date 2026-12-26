@@ -29,6 +29,7 @@ static void configure (AltraVoceProcessor& p, const StringArray& a, int from)
 {
     set (p, "voice", a[from].getFloatValue());
     for (int i = from + 1; i < a.size(); ++i)
+        if (! a[i].startsWith ("tab="))
         set (p, a[i].upToFirstOccurrenceOf ("=", false, false), a[i].fromFirstOccurrenceOf ("=", false, false).getFloatValue());
 }
 
@@ -106,6 +107,16 @@ static int checks()
     }
     check (ok, "parametri a caso, silenzio e valori non validi");
 
+    // Radio: dopo il parlato arrivano i tre bip, poi silenzio.
+    {
+        AltraVoceProcessor q; set (q, "voice", 9); set (q, "radio", 1);
+        AudioBuffer<float> in (2, 48000 * 3); in.clear();
+        for (int i = 4800; i < 48000; ++i) for (int c = 0; c < 2; ++c) in.setSample (c, i, 0.3f * std::sin ((float) i * 0.09f));
+        const auto o = run (q, in, 48000, 512);
+        const float bips = o.getMagnitude (0, (int) (48000 * 1.72), 9600), after = o.getMagnitude (0, 48000 * 5 / 2, 24000);
+        check (bips > 0.08f && after < 0.001f, "radio: bip " + String (bips, 3) + ", poi silenzio " + String (after, 5));
+    }
+
     // Lo stato salvato torna uguale.
     AltraVoceProcessor s1, s2; MemoryBlock data;
     set (s1, "voice", 5); set (s1, "grandpa_tremor", 77); set (s1, "live", 1);
@@ -131,6 +142,8 @@ int main (int argc, char** argv)
     if (shot)
     {
         std::unique_ptr<AudioProcessorEditor> e (p.createEditor());
+        if (a.contains ("tab=radio")) for (auto* c : static_cast<AltraVoceEditor*> (e.get())->panel.getChildren())
+            if (auto* t = dynamic_cast<TextButton*> (c); t != nullptr && t->getButtonText() == "RADIO") { t->onClick(); break; }
         for (int i = 0; i < 30; ++i) static_cast<AltraVoceEditor*> (e.get())->panel.refresh();
         const auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.5f);
         File f (a[1]); f.deleteFile(); FileOutputStream os (f);

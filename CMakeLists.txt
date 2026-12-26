@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(AltraVoce VERSION 1.0.0)
+project(AltraVoce VERSION 1.1.0)
 
 # Runtime incluso nel plugin: su Windows non serve installare altro.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -44,6 +44,7 @@ target_sources(AltraVoce
         Source/PluginEditor.cpp
         Source/SciFiLook.cpp
         Source/VoiceEngine.cpp
+        Source/RadioFx.cpp
 )
 
 if(MSVC)

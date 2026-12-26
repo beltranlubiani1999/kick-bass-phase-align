@@ -56,11 +56,13 @@ private:
     SciFiLook look;
     VoiceDisplay display;
     juce::ComboBox voice, root, scale;
-    juce::TextButton man { "UOMO" }, woman { "DONNA" }, speech { "PARLATO" }, sing { "CANTO" }, restore { "RIPRISTINA" };
-    juce::ToggleButton keyOn { "ATTIVA" }, live { "TEMPO REALE" }, bypass { "BYPASS" };
+    juce::TextButton man { "UOMO" }, woman { "DONNA" }, speech { "PARLATO" }, sing { "CANTO" }, restore { "RIPRISTINA" }, tabVoice { "VOCE" }, tabRadio { "RADIO" };
+    juce::ToggleButton keyOn { "ATTIVA" }, radio { "RADIO" }, live { "TEMPO REALE" }, bypass { "BYPASS" };
     Knob keyAmount, mix, gain;
     std::vector<std::unique_ptr<Knob>> knobs;
     int shownVoice = -1;
+    bool showRadio = false;
+    void setTab (bool radioTab);
     juce::String helpText, status;
     juce::OwnedArray<Apvts::ComboBoxAttachment> combos;
     juce::OwnedArray<Apvts::ButtonAttachment> buttons;

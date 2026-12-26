@@ -7,7 +7,7 @@
 namespace Voices
 {
     enum Knob { pitch, timbre, intonation, breath, rough, tremor, bright, body,
-                metal, ringMix, ringHz, digital, chorus, numKnobs };
+                metal, ringMix, ringHz, digital, chorus, grit, depth, echo, numKnobs };
 
     struct KnobInfo { const char* id; const char* name; const char* unit; float min, max, step; };
 
@@ -27,6 +27,9 @@ namespace Voices
             { "ringhz",  "Frequenza",      "Hz",  10, 800, 1 },
             { "digital", "Digitale",       "%",    0, 100, 1 },
             { "chorus",  "Coro",           "%",    0, 100, 1 },
+            { "grit",    "Grinta",         "%",    0, 100, 1 },
+            { "depth",   "Profondità",     "%",    0, 100, 1 },
+            { "echo",    "Eco dub",        "%",    0, 100, 1 },
         }};
         return k;
     }
@@ -43,10 +46,10 @@ namespace Voices
         std::array<float, numKnobs> defaults;
     };
 
-    inline const std::array<Voice, 9>& all()
+    inline const std::array<Voice, 11>& all()
     {
         //                                                                          pit tim int  sof ruv tre bri  cor met mod  freq dig cor
-        static const std::array<Voice, 9> v {{
+        static const std::array<Voice, 11> v {{
             { "girl",   "Bambina",         "VOCI FEMMINILI", false, { 13, 1.36f }, {   6, 1.20f }, 1.03f, 0.96f, 0, false, { 0, 0, 115,  8,  0,  0,  10, -25, 0, 0, 60, 0, 0 } },
             { "woman",  "Donna",           "VOCI FEMMINILI", false, { 10, 1.17f }, {  -2, 0.94f }, 1.02f, 0.98f, 0, false, { 0, 0, 110, 10,  0,  0,   5,   0, 0, 0, 60, 0, 0 } },
             { "granny", "Donna anziana",   "VOCI FEMMINILI", false, {  7, 1.11f }, {  -4, 0.93f }, 1.00f, 0.92f, 0, false, { 0, 0,  90, 26, 24, 34, -12, -20, 0, 0, 60, 0, 0 } },
@@ -56,12 +59,16 @@ namespace Voices
             { "robot",  "Robot classico",  "ROBOT",          true,  {  0, 1.00f }, {   0, 0.88f }, 1.00f, 1.00f, 110, false, { 0, 0,  0,  0,  0,  0,  10,   0, 25,  0,  60,  0,  0 } },
             { "metal",  "Robot metallico", "ROBOT",          true,  {  0, 0.88f }, {   0, 0.78f }, 1.00f, 1.05f,  82, false, { 0, 0,  0,  0,  0,  0,  15,  10, 50, 14, 120, 10,  0 } },
             { "android","Androide",        "ROBOT",          true,  {  0, 1.10f }, {   0, 0.96f }, 1.00f, 1.00f, 175, true,  { 0, 0, 60,  0,  0,  0,  15,   0, 12,  0,  40, 10, 45 } },
+            // Le voci nuove vanno in fondo: i progetti gia' salvati ricordano il numero.
+            { "own",    "La mia voce",     "SENZA CAMBIO",   false, {  0, 1.00f }, {   0, 1.00f }, 1.00f, 1.00f, 0, false, { 0, 0, 100,  0,  0,  0,   0,   0, 0, 0, 60, 0, 0 } },
+            { "dub",    "Dancehall",       "STILE",          false, { -1, 1.00f }, {  -8, 0.90f }, 1.00f, 1.00f, 0, false, { 0, 0, 115,  0,  0,  0,  15,   0, 0, 0, 60, 0, 0, 55, 50, 30 } },
         }};
         return v;
     }
 
     inline std::vector<int> knobsFor (const Voice& v)
     {
+        if (v.defaults[depth] > 0) return { pitch, timbre, intonation, grit, depth, echo, breath, bright };
         if (v.robot) return { pitch, timbre, intonation, bright, metal, ringMix, ringHz, digital, chorus };
         return { pitch, timbre, intonation, breath, rough, tremor, bright, body };
     }

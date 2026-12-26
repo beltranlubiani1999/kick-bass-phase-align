@@ -8,6 +8,7 @@ void RobotFx::prepare (double sampleRate)
     const double ms[] = { 5.3, 7.9, 11.7 };
     for (int i = 0; i < 3; ++i) combs[i].assign ((size_t) juce::roundToInt (sr * ms[i] * 0.001), 0.0f);
     chorusBuf.assign ((size_t) juce::nextPowerOfTwo (juce::roundToInt (sr * 0.05)), 0.0f);
+    echoBuf.assign ((size_t) juce::nextPowerOfTwo (juce::roundToInt (sr * 1.6)), 0.0f);
     reset();
 }
 
@@ -15,6 +16,8 @@ void RobotFx::reset()
 {
     for (int i = 0; i < 3; ++i) { std::fill (combs[i].begin(), combs[i].end(), 0.0f); combPos[i] = 0; combLp[i] = 0; }
     std::fill (chorusBuf.begin(), chorusBuf.end(), 0.0f);
+    std::fill (echoBuf.begin(), echoBuf.end(), 0.0f);
+    echoPos = 0; echoLp = echoHp = 0;
     chorusPos = 0; ringPhase = lfo = 0; held = holdCount = 0;
     now = {};
 }
@@ -23,6 +26,9 @@ void RobotFx::process (const float* in, float* left, float* right, int n, const 
 {
     constexpr float twoPi = juce::MathConstants<float>::twoPi;
     const float glide = 1.0f - (float) std::exp (-1.0 / (sr * 0.02));
+    const int emask = (int) echoBuf.size() - 1;
+    const float eLp = 1.0f - (float) std::exp (-6.2832 * 2300.0 / sr), eHp = 1.0f - (float) std::exp (-6.2832 * 260.0 / sr);
+    const float slow = 1.0f - (float) std::exp (-1.0 / (sr * 0.25));
     const int cmask = (int) chorusBuf.size() - 1;
 
     for (int i = 0; i < n; ++i)
@@ -32,7 +38,18 @@ void RobotFx::process (const float* in, float* left, float* right, int n, const 
         now.ringHz  += glide * (target.ringHz  - now.ringHz);
         now.digital += glide * (target.digital - now.digital);
         now.chorus  += glide * (target.chorus  - now.chorus);
+        now.grit    += glide * (target.grit    - now.grit);
+        now.echo    += glide * (target.echo    - now.echo);
+        now.echoSeconds += slow * (target.echoSeconds - now.echoSeconds);   // come un nastro che rallenta
         float x = in[i];
+
+        // Grinta: saturazione calda, un po' asimmetrica
+        if (now.grit > 0.001f)
+        {
+            const float d = 1.0f + 7.0f * now.grit, bias = 0.18f * now.grit;
+            const float hot = (std::tanh (x * d + bias) - std::tanh (bias)) / std::sqrt (d) * 0.95f;
+            x += now.grit * 0.85f * (hot - x);
+        }
 
         // Modulazione ad anello
         ringPhase += now.ringHz / sr;
@@ -76,6 +93,19 @@ void RobotFx::process (const float* in, float* left, float* right, int n, const 
         left[i]  = x * keep + c * 0.55f * (tap (11.0f, 0.0f)  + 0.6f * tap (19.0f, 0.55f));
         right[i] = x * keep + c * 0.55f * (tap (14.0f, 0.33f) + 0.6f * tap (23.0f, 0.8f));
         chorusPos = (chorusPos + 1) & cmask;
+
+        // Eco dub: a ogni ripetizione perde acuti e bassi
+        {
+            const float d = juce::jlimit (0.05f, 1.5f, now.echoSeconds) * (float) sr;
+            const int di = (int) d; const float t = d - (float) di;
+            const float tap2 = echoBuf[(size_t) ((echoPos - di) & emask)] * (1 - t) + echoBuf[(size_t) ((echoPos - di - 1) & emask)] * t;
+            echoLp += eLp * (tap2 - echoLp);
+            echoHp += eHp * (echoLp - echoHp);
+            const float wetEcho = echoLp - echoHp;
+            echoBuf[(size_t) echoPos] = x * now.echo + std::tanh (wetEcho * (0.3f + 0.4f * now.echo));
+            echoPos = (echoPos + 1) & emask;
+            left[i] += wetEcho * 0.9f; right[i] += wetEcho * 0.9f;
+        }
     }
 }
 
@@ -88,6 +118,8 @@ AltraVoceProcessor::AltraVoceProcessor()
     auto p = [this] (const juce::String& id) { return apvts.getRawParameterValue (id); };
     pVoice = p ("voice"); pSource = p ("source"); pSing = p ("singing"); pKeyOn = p ("keyon"); pRoot = p ("root");
     pScale = p ("scale"); pKeyAmount = p ("keyamount"); pMix = p ("mix"); pGain = p ("gain"); pBypass = p ("bypass"); pLive = p ("live");
+    pRadio = p ("radio");
+    for (size_t i = 0; i < radioParams.size(); ++i) radioParams[i] = p (RadioFx::knobs()[i].id);
 
     for (auto& v : Voices::all())
     {
@@ -131,6 +163,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout AltraVoceProcessor::createLa
                                                           range, v.defaults[(size_t) k],
                                                           AudioParameterFloatAttributes().withLabel (info.unit)));
         }
+
+    l.add (std::make_unique<AudioParameterBool> (id ("radio"), "Radio", false));
+    for (auto& k : RadioFx::knobs())
+        l.add (std::make_unique<AudioParameterFloat> (id (k.id), "Radio - " + String::fromUTF8 (k.name),
+                                                      NormalisableRange<float> (k.min, k.max, k.step), k.def,
+                                                      AudioParameterFloatAttributes().withLabel (k.unit)));
     return l;
 }
 
@@ -146,6 +184,7 @@ void AltraVoceProcessor::prepareToPlay (double sr, int block)
     engine.setLive (pLive->load() > 0.5f);
     engine.prepare (sr);
     fx.prepare (sr);
+    radio.prepare (sr);
     setLatencySamples (engine.getLatency());
     dry.setSize (2, juce::roundToInt (sr * 0.2));
     dry.clear();
@@ -187,10 +226,18 @@ VoiceSettings AltraVoceProcessor::readSettings (RobotFx::Amounts& a) const
     s.bright      = knob (Voices::bright) * 0.01f;
     s.body        = knob (Voices::body) * 0.01f;
 
+    // Dancehall: la profondita' ingrossa il timbro e i bassi, la grinta sporca le corde vocali.
+    const float depth = knob (Voices::depth) * 0.01f, grit = knob (Voices::grit) * 0.01f;
+    s.formant *= std::exp2 (-depth * 3.0f / 12.0f);
+    s.body     = juce::jlimit (-1.0f, 1.0f, s.body + depth * 0.6f);
+    s.rough    = juce::jlimit (0.0f, 1.0f, s.rough + grit * 0.3f);
+
     a = {};
     if (v.robot)
         a = { knob (Voices::metal) * 0.01f, knob (Voices::ringMix) * 0.01f, knob (Voices::ringHz),
               knob (Voices::digital) * 0.01f, knob (Voices::chorus) * 0.01f };
+    a.grit = grit;
+    a.echo = knob (Voices::echo) * 0.01f;
     return s;
 }
 
@@ -208,11 +255,20 @@ void AltraVoceProcessor::run (juce::AudioBuffer<float>& buffer, bool bypassed)
     {
         engine.setLive (live);
         fx.reset();
+        radio.reset();
         triggerAsyncUpdate();   // l'host va avvisato del nuovo ritardo fuori dal thread audio
     }
 
     RobotFx::Amounts amounts;
     const auto settings = readSettings (amounts);
+    if (auto* head = getPlayHead())   // eco a tempo: tre sedicesimi
+        if (const auto position = head->getPosition())
+            if (const auto bpm = position->getBpm(); bpm.hasValue() && *bpm > 30.0)
+                echoBeat = (float) (45.0 / *bpm);
+    amounts.echoSeconds = echoBeat;
+    auto rk = [this] (int k) { return radioParams[(size_t) k]->load(); };
+    const RadioFx::Amounts radioAmounts { pRadio->load() > 0.5f, rk (RadioFx::quality) * 0.01f, rk (RadioFx::drive) * 0.01f,
+                                          rk (RadioFx::hiss) * 0.01f, rk (RadioFx::crackle) * 0.01f, rk (RadioFx::beep) * 0.01f, rk (RadioFx::pause) };
     mix.setTargetValue (bypassed ? 0.0f : pMix->load() * 0.01f);
     gain.setTargetValue (bypassed ? 1.0f : juce::Decibels::decibelsToGain (pGain->load()));
     const int latency = engine.getLatency(), dryLen = dry.getNumSamples();
@@ -226,6 +282,7 @@ void AltraVoceProcessor::run (juce::AudioBuffer<float>& buffer, bool bypassed)
 
         engine.process (mono.data(), wet.data(), n, settings);
         fx.process (wet.data(), wetL.data(), wetR.data(), n, amounts);
+        radio.process (mono.data(), wetL.data(), wetR.data(), n, radioAmounts);
 
         float* outL = buffer.getWritePointer (0, start);
         float* outR = outs > 1 ? buffer.getWritePointer (1, start) : nullptr;

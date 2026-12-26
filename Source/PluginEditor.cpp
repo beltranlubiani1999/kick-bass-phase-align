@@ -200,6 +200,9 @@ static String knobHelp (int k)
         case Voices::ringHz:     return u8 ("Frequenza: velocità della modulazione. Si sente solo se Modulazione è sopra zero.");
         case Voices::digital:    return u8 ("Digitale: suono sgranato, da vecchio computer.");
         case Voices::chorus:     return u8 ("Coro: più voci sovrapposte e larghe.");
+        case Voices::grit:       return u8 ("Grinta: voce graffiata e carica, come urlata nel microfono.");
+        case Voices::depth:      return u8 ("Profondità: voce più grossa, con più petto e più bassi.");
+        case Voices::echo:       return u8 ("Eco dub: ripetizioni a tempo con il brano, che si scuriscono man mano.");
         default:                 return {};
     }
 }
@@ -219,7 +222,7 @@ AltraVocePanel::AltraVocePanel (AltraVoceProcessor& p)
     }
     root.addItemList (Voices::notes(), 1);
     scale.addItemList (Voices::scales(), 1);
-    for (auto* c : std::initializer_list<Component*> { &display, &voice, &root, &scale, &man, &woman, &speech, &sing, &restore, &keyOn, &live, &bypass, &keyAmount, &mix, &gain })
+    for (auto* c : std::initializer_list<Component*> { &display, &voice, &root, &scale, &man, &woman, &speech, &sing, &restore, &tabVoice, &tabRadio, &radio, &keyOn, &live, &bypass, &keyAmount, &mix, &gain })
         addAndMakeVisible (c);
 
     combos.add (new Apvts::ComboBoxAttachment (p.apvts, "voice", voice));
@@ -227,6 +230,10 @@ AltraVocePanel::AltraVocePanel (AltraVoceProcessor& p)
     combos.add (new Apvts::ComboBoxAttachment (p.apvts, "scale", scale));
     buttons.add (new Apvts::ButtonAttachment (p.apvts, "keyon", keyOn));
     buttons.add (new Apvts::ButtonAttachment (p.apvts, "live", live));
+    buttons.add (new Apvts::ButtonAttachment (p.apvts, "radio", radio));
+    radio.onClick    = [this] { if (radio.getToggleState()) setTab (true); };
+    tabVoice.onClick = [this] { setTab (false); };
+    tabRadio.onClick = [this] { setTab (true); };
     buttons.add (new Apvts::ButtonAttachment (p.apvts, "bypass", bypass));
 
     man.onClick    = [this] { setChoice ("source", 0); };
@@ -236,13 +243,23 @@ AltraVocePanel::AltraVocePanel (AltraVoceProcessor& p)
     restore.onClick = [this]
     {
         const auto& v = Voices::all()[(size_t) jmax (0, shownVoice)];
-        for (int k : Voices::knobsFor (v))
-            if (auto* q = proc.apvts.getParameter (Voices::paramId (v, k)))
+        StringArray ids;
+        if (showRadio) for (auto& k : RadioFx::knobs()) ids.add (k.id);
+        else           for (int k : Voices::knobsFor (v)) ids.add (Voices::paramId (v, k));
+        for (auto& i : ids)
+            if (auto* q = proc.apvts.getParameter (i))
             { q->beginChangeGesture(); q->setValueNotifyingHost (q->getDefaultValue()); q->endChangeGesture(); }
     };
     setSize (W, H);
     timerCallback();
     startTimerHz (40);
+}
+
+void AltraVocePanel::setTab (bool radioTab)
+{
+    if (radioTab == showRadio) return;
+    showRadio = radioTab;
+    buildKnobs();
 }
 
 AltraVocePanel::~AltraVocePanel() { knobs.clear(); setLookAndFeel (nullptr); }
@@ -262,6 +279,10 @@ void AltraVocePanel::timerCallback()
     woman.setToggleState (value ("source") == 1, dontSendNotification);
     speech.setToggleState (value ("singing") == 0, dontSendNotification);
     sing.setToggleState (value ("singing") == 1, dontSendNotification);
+    tabVoice.setToggleState (! showRadio, dontSendNotification);
+    tabRadio.setToggleState (showRadio, dontSendNotification);
+    const float knobAlpha = showRadio && value ("radio") == 0 ? 0.45f : 1.0f;
+    for (auto& k : knobs) k->setAlpha (knobAlpha);
     const bool key = value ("keyon") != 0;
     for (auto* c : std::initializer_list<Component*> { &root, &scale, &keyAmount }) c->setAlpha (key ? 1.0f : 0.45f);
 
@@ -285,7 +306,9 @@ String AltraVocePanel::helpFor (Component* c) const
         if (c == &keyOn || c == &root || c == &scale) return u8 ("Tonalità: porta la voce sulle note del tuo brano.");
         if (c == &live)   return u8 ("Tempo reale: per sentirti mentre parli o canti. Spento, la qualità è migliore sulle registrazioni.");
         if (c == &bypass) return u8 ("Bypass: senti la voce originale.");
-        if (c == &restore) return u8 ("Riporta le manopole di questa voce ai valori di partenza.");
+        if (c == &radio || c == &tabRadio) return u8 ("Radio: fa uscire qualsiasi voce da una ricetrasmittente, con fruscio e bip finali.");
+        if (c == &tabVoice) return u8 ("Mostra le manopole della voce scelta.");
+        if (c == &restore) return u8 ("Riporta queste manopole ai valori di partenza.");
     }
     return u8 ("Passa il mouse su un comando per sapere cosa fa. Doppio clic su una manopola per azzerarla.");
 }
@@ -296,7 +319,13 @@ void AltraVocePanel::buildKnobs()
     const String g (v.group);
     look.setAccent (Colour (v.robot ? 0xffe9b45a : g.contains ("FEMMINILI") ? 0xffb59cff : 0xff4fd8e8));
     knobs.clear();
-    for (int k : Voices::knobsFor (v))
+    if (showRadio)
+        for (auto& k : RadioFx::knobs())
+        {
+            knobs.push_back (std::make_unique<Knob> (proc.apvts, k.id, u8 (k.name), k.unit, u8 (k.help)));
+            addAndMakeVisible (*knobs.back());
+        }
+    else for (int k : Voices::knobsFor (v))
     {
         const auto& info = Voices::knobs()[(size_t) k];
         knobs.push_back (std::make_unique<Knob> (proc.apvts, Voices::paramId (v, k), u8 (info.name), info.unit, knobHelp (k)));
@@ -312,6 +341,7 @@ static const Rectangle<int> voiceBox { 20, 66, 250, 252 }, keyBox { 20, 330, 250
 
 void AltraVocePanel::resized()
 {
+    radio.setBounds (640, 18, 106, 28);
     live.setBounds (756, 18, 150, 28);
     bypass.setBounds (916, 18, 110, 28);
 
@@ -326,6 +356,8 @@ void AltraVocePanel::resized()
     mix.setBounds (36, 520, 105, 100);
     gain.setBounds (149, 520, 105, 100);
     display.setBounds (screenBox);
+    tabVoice.setBounds (knobBox.getX() + 12, 340, 90, 26);
+    tabRadio.setBounds (knobBox.getX() + 108, 340, 90, 26);
     restore.setBounds (knobBox.getRight() - 124, 340, 110, 26);
 
     // Le prime due manopole (Pitch e Timbro) sono grandi.
@@ -368,7 +400,7 @@ void AltraVocePanel::paint (Graphics& g)
     label ("SCALA", 36, 426);
     const auto& v = Voices::all()[(size_t) jmax (0, shownVoice)];
     g.setColour (look.accent);
-    label ("REGOLA: " + u8 (v.name).toUpperCase(), knobBox.getX() + 16, 344);
+    label (showRadio ? String ("RICETRASMITTENTE") : u8 (v.name).toUpperCase(), knobBox.getX() + 214, 344);
     g.setColour (Ui::line);
     g.drawVerticalLine (knobBox.getX() + 324, 384.0f, 610.0f);
 
