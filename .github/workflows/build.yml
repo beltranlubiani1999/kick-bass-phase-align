@@ -1,0 +1,74 @@
+name: Build VST3 plugin
+
+on:
+  push:
+    branches: [ altra-voce ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (Windows)
+        run: cmake -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 2
+
+      - name: Locate VST3 (Windows)
+        shell: bash
+        run: |
+          find build -iname "*.vst3" -maxdepth 6
+
+      - name: Validate VST3 with pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval
+          $vst = Get-ChildItem build -Recurse -Directory -Filter "*.vst3" | Select-Object -First 1
+          $p = Start-Process -FilePath (Get-ChildItem pluginval -Recurse -Filter "pluginval.exe" | Select-Object -First 1).FullName -ArgumentList "--strictness-level","7","--validate-in-process","--validate","`"$($vst.FullName)`"" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Upload VST3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AltraVoce-VST3-${{ matrix.name }}
+          path: |
+            build/**/*.vst3
+            build/**/*.vst3/**
+          if-no-files-found: error
+
+      - name: Zip VST3 for commit
+        shell: bash
+        run: |
+          mkdir -p dist
+          VST3DIR=$(find build -iname "*.vst3" -maxdepth 7 -type d | head -n1)
+          echo "Found: $VST3DIR"
+          powershell -Command "Compress-Archive -Path '$VST3DIR' -DestinationPath 'dist/AltraVoce-${{ matrix.name }}.zip' -Force"
+
+      - name: Commit compiled plugin to build-output branch
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan build-output-altra-voce
+          git rm -rf . > /dev/null 2>&1 || true
+          mkdir -p dist
+          cp -r "$GITHUB_WORKSPACE/dist/"*.zip dist/ 2>/dev/null || true
+          git add dist
+          git commit -m "Compiled plugin (${{ matrix.name }}) [skip ci]"
+          git push -f origin HEAD:build-output-altra-voce
