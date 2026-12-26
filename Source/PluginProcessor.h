@@ -6,40 +6,68 @@
 //==============================================================================
 // KickBassPhaseAlign
 //
-// Plugin di allineamento di fase tra due tracce (tipicamente kick e basso).
+//   - Input principale ("Input")     -> la traccia da correggere (il basso)
+//   - Input secondario ("Sidechain") -> la traccia di riferimento (il kick)
+//   - Output                         -> il basso corretto in fase
 //
-// Routing previsto:
-//   - Input principale ("Input")   -> la traccia che vuoi correggere (es. il basso)
-//   - Input secondario ("Sidechain") -> la traccia di riferimento (es. il kick)
-//   - Output -> la traccia principale corretta in fase
-//
-// In Ableton Live si collega come sidechain: metti il plugin sulla traccia del
-// basso e instrada l'uscita della traccia kick come sidechain input.
-//
-// Controlli:
-//   - Delay (ms): sposta la traccia principale avanti/indietro nel tempo con
-//     interpolazione frazionaria (sub-sample).
-//   - Polarity Invert: inverte la polarità (180°) della traccia principale.
-//   - All-Pass Frequency: ruota la fase in modo continuo attorno a una
-//     frequenza, senza alterare l'ampiezza (utile per allineamenti fini che un
-//     delay intero non risolve).
-//   - Auto-Align: analizza un blocco audio e calcola automaticamente il delay
-//     che massimizza la cross-correlazione tra le due tracce.
+// Il plugin dichiara all'host una latenza fissa di maxShiftMs: e' il margine che
+// permette di spostare il basso anche in ANTICIPO rispetto al kick. L'host
+// compensa la latenza sulle altre tracce, quindi con Delay = 0 non cambia nulla.
 //==============================================================================
-class KickBassPhaseAlignAudioProcessor : public juce::AudioProcessor
+
+// Un campione di cio' che si sente in uscita, per i visualizzatori.
+// Kick e basso sono gia' sulla stessa linea temporale (latenza inclusa).
+struct VisualFrame
+{
+    double beat = 0.0;    // posizione in beat (quarti)
+    float kick = 0.0f;    // sidechain
+    float bass = 0.0f;    // basso dopo la correzione
+};
+
+// La correzione applicata al basso.
+struct Correction
+{
+    float delayMs = 0.0f;
+    bool invert = false;
+    bool allpass = false;
+    float allpassFreq = 120.0f;
+
+    bool operator== (const Correction& o) const
+    {
+        return juce::exactlyEqual (delayMs, o.delayMs) && invert == o.invert && allpass == o.allpass
+            && (! allpass || juce::exactlyEqual (allpassFreq, o.allpassFreq));
+    }
+    bool operator!= (const Correction& o) const { return ! (*this == o); }
+};
+
+struct AlignResult
+{
+    enum class Status { ok, alreadyAligned, noKick, noBass, noOverlap };
+    Status status = Status::noKick;
+    Correction correction;
+    float gainDb = 0.0f; // energia guadagnata sui bassi quando suona il kick
+};
+
+class KickBassPhaseAlignAudioProcessor : public juce::AudioProcessor,
+                                         private juce::Thread
 {
 public:
+    static constexpr double maxShiftMs = 25.0;
+
     KickBassPhaseAlignAudioProcessor();
     ~KickBassPhaseAlignAudioProcessor() override;
 
-    //==== AudioProcessor overrides ====
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    using juce::AudioProcessor::processBlock;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void updateTrackProperties (const TrackProperties&) override;
+    juce::String getTrackName() const; // nome della traccia del basso, se l'host lo comunica
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
+    juce::AudioProcessorParameter* getBypassParameter() const override { return apvts.getParameter ("bypass"); }
 
     const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return false; }
@@ -56,40 +84,75 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    //==== Parametri (esposti all'host / all'editor) ====
     juce::AudioProcessorValueTreeState apvts;
 
-    // Chiamata dalla UI quando l'utente preme "Auto-Align".
-    void requestAutoAlign() { autoAlignRequested = true; }
+    //==== Dati per l'interfaccia (un solo lettore: il thread della UI) ====
+    int readVisualFrames (std::vector<VisualFrame>& dest);
+    std::atomic<double> visualSampleRate { 44100.0 };
+    std::atomic<double> visualBpm { 120.0 };
 
-    // Ultimo offset rilevato dall'analisi automatica (per mostrarlo in UI).
-    std::atomic<float> lastDetectedOffsetMs { 0.0f };
-    std::atomic<bool> autoAlignInProgress { false };
+    //==== Analisi (gira in un thread suo, anche a finestra chiusa) ====
+    void requestAnalysis();                      // pulsante "Allinea ora"
+    bool isAnalysisPending() const { return analysisRequested.load(); }
+    bool takeAnalysisResult (AlignResult& dest); // risultato del pulsante, una volta sola
+    AlignResult getLastAutoResult() const;       // ultimo ascolto della modalita' automatica
+    Correction getActiveCorrection() const;      // manuale o automatica
+    void setManualCorrection (const Correction&);
+    void startAutoFromManual() { storeAutoCorrection (getManualCorrection()); }
+    bool isAutoMode() const { return apvts.getRawParameterValue ("autoMode")->load() > 0.5f; }
 
 private:
-    juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void run() override;
+    Correction getManualCorrection() const;
 
-    // Linea di delay frazionaria per l'allineamento temporale fine.
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> delayLine { 48000 };
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    // Filtro all-pass per la rotazione di fase continua (uno per canale).
-    std::vector<juce::dsp::IIR::Filter<float>> allpassFilters;
-    juce::dsp::IIR::Coefficients<float>::Ptr allpassCoefficients;
+    // Una "strada" di correzione. A ogni cambio il suono passa in dissolvenza da
+    // una all'altra, cosi' ritardo, polarita' e all-pass cambiano senza click.
+    struct Path
+    {
+        Correction settings;
+        double delay = 0.0;
+        float b0 = 1.0f, b1 = 0.0f;
+        float z1[2] {}, z2[2] {};
+
+        void set (const Correction&, double sampleRate, int latency);
+        float process (const std::vector<float>& ring, int writePos, int channel);
+    };
+
+    Path paths[2];
+    int activePath = 0, fadeLeft = 0, fadeLength = 1;
+    std::vector<float> inputRing[2]; // lunghezza potenza di 2
+    int ringPos = 0;
 
     double currentSampleRate = 44100.0;
+    int latencySamples = 0;
 
-    // --- Buffer di analisi per la cross-correlation (Auto-Align) ---
-    static constexpr int analysisBlockSize = 8192;   // campioni da catturare per l'analisi
-    static constexpr double maxLagMs = 50.0;         // range di ricerca: +/- 50 ms
+    // Ritardo fisso (= latenza) per il kick, solo per la visualizzazione.
+    std::vector<float> kickDelay;
+    int kickDelayPos = 0;
 
-    std::vector<float> analysisMain;       // buffer traccia principale (mono sum)
-    std::vector<float> analysisSidechain;  // buffer traccia di riferimento (mono sum)
-    int analysisSamplesCollected = 0;
-    bool autoAlignRequested = false;
+    juce::AbstractFifo visualFifo { 1 << 17 };
+    std::vector<VisualFrame> visualFrames;
+    double freeRunningBeat = 0.0;
 
-    void collectAnalysisSamples (const juce::AudioBuffer<float>& mainBuf,
-                                  const juce::AudioBuffer<float>& scBuf);
-    void runCrossCorrelationAndApply();
+    // Audio thread -> thread di analisi: kick e basso originali, mono.
+    struct AnalysisFrame { float kick = 0.0f, bass = 0.0f; };
+    juce::AbstractFifo analysisFifo { 1 << 17 };
+    std::vector<AnalysisFrame> analysisFrames;
+
+    mutable juce::CriticalSection analysisLock; // mai preso dal thread audio
+    juce::String trackName;
+    AlignResult buttonResult, autoResult;
+    bool buttonResultReady = false;
+    std::atomic<bool> analysisRequested { false };
+
+    std::atomic<float> autoDelayMs { 0.0f }, autoAllpassFreq { 120.0f };
+    std::atomic<bool> autoInvert { false }, autoAllpass { false };
+    std::atomic<juce::uint32> autoVersion { 0 }; // dispari = scrittura in corso
+    Correction lastAutoCorrection;               // solo thread audio
+    void storeAutoCorrection (const Correction&);
+    bool loadAutoCorrection (Correction&) const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickBassPhaseAlignAudioProcessor)
 };

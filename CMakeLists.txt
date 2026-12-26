@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(KickBassPhaseAlign VERSION 1.0.0)
+project(KickBassPhaseAlign VERSION 1.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,7 +33,13 @@ target_sources(KickBassPhaseAlign
     PRIVATE
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
+        Source/Analysis.cpp
+        Source/Displays.cpp
 )
+
+if(MSVC)
+    target_compile_options(KickBassPhaseAlign PRIVATE /utf-8)
+endif()
 
 target_compile_definitions(KickBassPhaseAlign
     PUBLIC
@@ -51,3 +57,14 @@ target_link_libraries(KickBassPhaseAlign
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+# Prove automatiche e screenshot dell'interfaccia (non servono per il plugin):
+#   cmake -B build -DKBPA_BUILD_TESTS=ON
+option(KBPA_BUILD_TESTS "Compila il programma di prova" OFF)
+if(KBPA_BUILD_TESTS)
+    juce_add_console_app(KbpaTests PRODUCT_NAME "KbpaTests")
+    target_sources(KbpaTests PRIVATE Tests/Main.cpp)
+    target_include_directories(KbpaTests PRIVATE Source "${JUCE_SOURCE_DIR}/modules")
+    target_compile_definitions(KbpaTests PRIVATE $<TARGET_PROPERTY:KickBassPhaseAlign,INTERFACE_COMPILE_DEFINITIONS>)
+    target_link_libraries(KbpaTests PRIVATE KickBassPhaseAlign)
+endif()

@@ -1,9 +1,8 @@
 #pragma once
 
-#include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
+#include "Displays.h"
 
-//==============================================================================
 class KickBassPhaseAlignAudioProcessorEditor : public juce::AudioProcessorEditor,
                                                 private juce::Timer
 {
@@ -13,31 +12,41 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void refresh(); // legge il segnale nuovo e aggiorna i disegni
+
+    ScopeView scopeView { scope };
+    TrackList trackList;
+    void selectTrack (int);
 
 private:
-    void timerCallback() override;
+    void timerCallback() override { refresh(); }
+    void updateStatus();
+    void updateTrackList();
+    static juce::String describe (const Correction&);
+
+    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
     KickBassPhaseAlignAudioProcessor& processor;
+    juce::LookAndFeel_V4 look;
 
-    juce::Slider delaySlider;
-    juce::Label delayLabel;
+    ScopeData scope;
+    SpectrumData spectrum;
+    SpectrumView spectrumView { spectrum };
+    std::vector<VisualFrame> frames;
+    Correction shownCorrection;
 
-    juce::ToggleButton polarityButton { "Polarity Invert (180°)" };
+    juce::ComboBox windowBox;
+    juce::TextButton freezeButton { "Ferma immagine" };
+    juce::TextButton autoButton, alignButton { "Allinea una volta" };
+    juce::Label statusLabel, delayLabel;
+    juce::Slider delaySlider, allpassFreqSlider;
+    juce::ToggleButton polarityButton, allpassButton, bypassButton { "Bypass" };
 
-    juce::ToggleButton allpassEnableButton { "All-Pass Fine Tune" };
-    juce::Slider allpassFreqSlider;
-    juce::Label allpassLabel;
+    juce::String buttonMessage;
 
-    juce::TextButton autoAlignButton { "Auto-Align (analizza)" };
-    juce::Label statusLabel;
-
-    juce::ToggleButton bypassButton { "Bypass" };
-
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> delayAttachment;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> allpassFreqAttachment;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> polarityAttachment;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> allpassEnableAttachment;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
+    std::unique_ptr<SliderAttachment> delayAttachment, allpassFreqAttachment;
+    std::unique_ptr<ButtonAttachment> polarityAttachment, allpassAttachment, bypassAttachment, autoAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickBassPhaseAlignAudioProcessorEditor)
 };

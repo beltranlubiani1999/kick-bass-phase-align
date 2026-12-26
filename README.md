@@ -1,17 +1,22 @@
 # Kick/Bass Phase Align — guida compilazione e installazione
 
-Plugin VST3 per allineare in fase una traccia (es. **basso**) rispetto a una
-traccia di riferimento (es. **kick**), tramite:
+Plugin VST3 per mettere in fase il **basso** rispetto al **kick**.
 
-- Delay fine (sub-sample) in millisecondi
-- Inversione di polarità (180°)
-- Rotazione di fase continua (filtro all-pass)
-- **Auto-Align**: analisi automatica che calcola da sola il miglior delay
-  tramite cross-correlazione tra le due tracce
+- **Lista tracce** a sinistra: kick, basso e i due insieme. Quella scelta
+  diventa verde e passa davanti nel visualizzatore, le altre restano dietro.
+- **Forme d'onda** a tempo con il brano (1, 2, 4 o 8 beat). Rotella = zoom,
+  trascina = scorri, doppio clic = vista intera. La striscia sotto e' rossa nei
+  momenti in cui i bassi si cancellano.
+- **Frequenze**: spettro di kick, basso e somma. In rosso, con Hz e dB persi, i
+  punti in cui si cancellano.
+- **AUTOMATICO**: il plugin ascolta di continuo le due tracce e corregge da solo
+  spostamento, polarita' e rotazione di fase. Funziona anche a finestra chiusa.
+  Durante l'export tiene ferma l'ultima correzione trovata.
+- **Allinea una volta**: fa la stessa analisi una volta e scrive il risultato nei
+  comandi manuali.
 
-Il plugin ha **due ingressi**: "Input" (la traccia da correggere) e
-"Sidechain" (la traccia di riferimento). In Ableton questo si collega
-tramite il routing sidechain del device.
+La latenza dichiarata e' di circa 25 ms: serve a poter anticipare il basso.
+Ableton la compensa da solo sulle altre tracce.
 
 ---
 
@@ -85,11 +90,8 @@ Poi in Ableton:
    (l'icona con le due frecce, presente su molti plugin con secondo ingresso)
    per aprire il pannello di routing laterale.
 3. Imposta **"Audio From"** sulla traccia del **kick** come sorgente sidechain.
-4. Premi **"Auto-Align"** nell'interfaccia del plugin: suonando insieme
-   kick e basso, il plugin calcola l'offset ottimale e imposta da solo lo
-   slider Delay.
-5. Regola a orecchio/visivamente con lo slider Delay, la Polarity e
-   l'All-Pass se vuoi un fine-tuning ulteriore.
+4. Fai partire il brano e accendi **AUTOMATICO**, oppure premi
+   **Allinea una volta**.
 
 ---
 
